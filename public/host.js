@@ -3,27 +3,37 @@ const socket = io();
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
-const PRESETS = [
-  { label: '🌍 Toutes les époques', from: 1950, to: 2026 },
-  { label: '🎙️ Années 60', from: 1955, to: 1969 },
-  { label: '🪩 Années 70', from: 1970, to: 1979 },
-  { label: '🕺 Années 80', from: 1980, to: 1989 },
-  { label: '💿 Années 90', from: 1990, to: 1999 },
-  { label: '📀 Années 2000', from: 2000, to: 2009 },
-  { label: '📱 Années 2010', from: 2010, to: 2019 },
-  { label: '🔥 Années 2020', from: 2020, to: 2026 },
+const ALL_YEARS = [1950, 2026];
+const DECADES = [
+  { label: '📻 Années 50', short: '50', range: [1950, 1959] },
+  { label: '🎙️ Années 60', short: '60', range: [1960, 1969] },
+  { label: '🪩 Années 70', short: '70', range: [1970, 1979] },
+  { label: '🕺 Années 80', short: '80', range: [1980, 1989] },
+  { label: '💿 Années 90', short: '90', range: [1990, 1999] },
+  { label: '📀 Années 2000', short: '2000', range: [2000, 2009] },
+  { label: '📱 Années 2010', short: '2010', range: [2010, 2019] },
+  { label: '🔥 Années 2020', short: '2020', range: [2020, 2026] },
 ];
+const sameRange = (a, b) => a[0] === b[0] && a[1] === b[1];
+// « 1980-1989-50 » ou « 1960-1969,1980-1989-50 » : une ou plusieurs périodes, puis le classement
 const parseTop = (v) => {
-  const [from, to, peak] = String(v).split('-').map(Number);
-  return { from: from || 1950, to: Math.min(to || 2026, 2026), peak: peak || 50 };
+  const [, periods, peak] = /^(.*)-(\d+)$/.exec(String(v)) || [];
+  const ranges = String(periods || '').split(',').map((x) => x.split('-').map(Number)).filter((r) => r[0] && r[1]).map(([f, t]) => [f, Math.min(t, 2026)]);
+  return { ranges: ranges.length ? ranges : [ALL_YEARS], peak: Number(peak) || 50 };
 };
-function setTop50(from, to, peak, label) {
-  from = Math.max(1950, Math.min(2026, from));
-  to = Math.max(from, Math.min(2026, to));
-  const preset = PRESETS.find((p) => p.from === from && p.to === to);
-  const name = label || (preset ? preset.label.replace(/^\S+\s/, '') : `${from}–${to}`);
+const isAll = (ranges) => ranges.length === 1 && sameRange(ranges[0], ALL_YEARS);
+const decadesOf = (ranges) => DECADES.filter((d) => ranges.some((r) => sameRange(r, d.range)));
+// Première et dernière année si les périodes se suivent, sinon null
+const span = (ranges) => {
+  for (let i = 1; i < ranges.length; i++) if (ranges[i][0] !== ranges[i - 1][1] + 1) return null;
+  return [ranges[0][0], ranges[ranges.length - 1][1]];
+};
+function setTop50(ranges, peak) {
+  if (!ranges.length || ranges.length === DECADES.length) ranges = [ALL_YEARS];
+  const dec = decadesOf(ranges);
+  const name = isAll(ranges) ? 'Toutes les époques' : dec.length === ranges.length ? `Années ${dec.map((d) => d.short).join(' + ')}` : `${ranges[0][0]}–${ranges[0][1]}`;
   const peakTxt = peak === 1 ? ' · N°1' : peak === 3 ? ' · podium' : peak === 10 ? ' · Top 10' : '';
-  setManche({ source: { type: 'top50', value: `${from}-${to}-${peak}`, label: name + peakTxt } });
+  setManche({ source: { type: 'top50', value: `${ranges.map((r) => r.join('-')).join(',')}-${peak}`, label: name + peakTxt } });
 }
 const MODE_LABEL = { buzzer: '🔔 Buzzer', qcm: '🔢 QCM', ecrit: '⌨️ Écrit' };
 const TARGET_LABEL = { any: 'le titre ou l’artiste', title: 'le titre', artist: 'l’artiste' };
@@ -269,12 +279,14 @@ function renderLobby() {
   if (document.activeElement !== $('roundsInput')) $('roundsInput').value = m.rounds;
 
   const top = m.source.type === 'top50' ? parseTop(m.source.value) : null;
-  $('presets').innerHTML = PRESETS.map(
-    (p, i) => `<button data-i="${i}" class="${top && top.from === p.from && top.to === p.to ? 'on' : ''}">${p.label}</button>`
-  ).join('');
+  const picked = top ? decadesOf(top.ranges) : [];
+  $('presets').innerHTML =
+    `<button data-all="1" class="${top && isAll(top.ranges) ? 'on' : ''}">🌍 Toutes les époques</button>` +
+    DECADES.map((d, i) => `<button data-i="${i}" class="${picked.includes(d) ? 'on' : ''}">${d.label}</button>`).join('');
   if (top) {
-    if (document.activeElement !== $('yFrom')) $('yFrom').value = top.from;
-    if (document.activeElement !== $('yTo')) $('yTo').value = top.to;
+    const years = span(top.ranges) || ['', ''];
+    if (document.activeElement !== $('yFrom')) $('yFrom').value = years[0];
+    if (document.activeElement !== $('yTo')) $('yTo').value = years[1];
   }
   document.querySelectorAll('#peak button').forEach((b) => b.classList.toggle('on', !!top && Number(b.dataset.v) === top.peak));
   const src = m.sourceInfo;
@@ -350,20 +362,28 @@ $('rounds').onclick = (e) => {
 $('roundsInput').onchange = (e) => setManche({ rounds: Number(e.target.value) });
 const curTop = () => {
   const m = S.settings.manches[selM];
-  return m.source.type === 'top50' ? parseTop(m.source.value) : { from: 1950, to: 2026, peak: 50 };
+  return m.source.type === 'top50' ? parseTop(m.source.value) : { ranges: [ALL_YEARS], peak: 50 };
 };
 $('presets').onclick = (e) => {
   const b = e.target.closest('button');
   if (!b) return;
-  const p = PRESETS[b.dataset.i];
-  setTop50(p.from, p.to, curTop().peak);
+  const { ranges, peak } = curTop();
+  if (b.dataset.all) return setTop50([ALL_YEARS], peak);
+  // Chaque décennie s'ajoute ou s'enlève
+  const d = DECADES[b.dataset.i];
+  const cur = decadesOf(ranges);
+  setTop50(DECADES.filter((x) => (x === d ? !cur.includes(d) : cur.includes(x))).map((x) => x.range), peak);
 };
-$('yFrom').onchange = $('yTo').onchange = () => setTop50(Number($('yFrom').value), Number($('yTo').value), curTop().peak);
+$('yFrom').onchange = $('yTo').onchange = () => {
+  const year = (v, def) => Math.max(1950, Math.min(2026, Math.round(Number(v)) || def));
+  const from = year($('yFrom').value, 1950);
+  setTop50([[from, Math.max(from, year($('yTo').value, 2026))]], curTop().peak);
+};
 $('peak').onclick = (e) => {
   const b = e.target.closest('button');
   if (!b) return;
   const t = curTop();
-  setTop50(t.from, t.to, Number(b.dataset.v));
+  setTop50(t.ranges, Number(b.dataset.v));
 };
 $('customSource').onsubmit = (e) => {
   e.preventDefault();

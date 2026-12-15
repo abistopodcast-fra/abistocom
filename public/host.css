@@ -285,3 +285,4 @@ body.shake #game { animation: shake 0.5s; }
 .qr-wait { width: 100%; height: 100%; display: grid; place-items: center; }
 .qr-wait .spinner { border-color: #ddd; border-top-color: var(--violet); }
 .qr-mode.room-code { font-size: 1.7em; letter-spacing: 0.06em; }
+.chips-tip { margin: 0.4em 0 0; font-size: 0.8em; color: var(--muted); }
