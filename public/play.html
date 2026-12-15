@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#07040f">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <title>Blind Test</title>
+  <link rel="stylesheet" href="/theme.css">
+  <link rel="stylesheet" href="/play.css">
+</head>
+<body>
+  <div class="aurora"><i></i><i></i><i></i></div>
+
+  <header id="bar" class="bar hidden">
+    <span class="avatar" id="meAvatar"></span>
+    <span class="me-name" id="meName"></span>
+    <span class="me-score"><b id="meScore">0</b> pts <small id="meRank"></small></span>
+  </header>
+
+  <main id="app"></main>
+
+  <div id="offline" class="offline hidden">Connexion perdue… reconnexion</div>
+
+  <script src="/env.js"></script>
+  <script src="/socket.io/socket.io.js"></script>
+  <script src="/play.js"></script>
+</body>
+</html>

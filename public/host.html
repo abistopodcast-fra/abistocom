@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Blind Test — Écran principal</title>
+  <link rel="stylesheet" href="/theme.css">
+  <link rel="stylesheet" href="/host.css">
+</head>
+<body>
+  <div class="aurora"><i></i><i></i><i></i></div>
+
+  <!-- SALON -->
+  <section id="lobby" class="screen">
+    <div class="lobby-left">
+      <h1 class="logo"><span class="grad-text">BLIND</span><br>TEST</h1>
+      <p class="tagline">Scanne pour jouer avec ton téléphone</p>
+      <div class="qr-card glass">
+        <div id="qr" class="qr"></div>
+        <div class="qr-side"><div class="qr-mode" id="joinMode"></div><div class="qr-url" id="joinUrl"></div></div>
+      </div>
+      <div class="players-head"><span id="playerCount">0 joueur</span></div>
+      <div id="lobbyPlayers" class="lobby-players"></div>
+    </div>
+
+    <div class="lobby-right glass">
+      <div class="prog-head">
+        <h2>Programme de la soirée</h2>
+        <button class="btn ghost small" id="rulesBtn">⚙️ Règles du jeu</button>
+      </div>
+      <div class="manches" id="manches"></div>
+
+      <div class="manche-head">
+        <h3 id="mancheTitle">Manche 1</h3>
+        <div class="manche-tools" id="mancheTools">
+          <button data-act="up" title="Avancer">↑</button>
+          <button data-act="down" title="Reculer">↓</button>
+          <button data-act="del" title="Supprimer">🗑</button>
+        </div>
+      </div>
+      <div class="modes" id="modes">
+        <button data-mode="buzzer"><b>🔔</b><strong>Buzzer</strong><span>Le plus rapide buzze et répond au micro</span></button>
+        <button data-mode="qcm"><b>🔢</b><strong>QCM</strong><span>Le premier qui trouve la bonne réponse gagne</span></button>
+        <button data-mode="ecrit"><b>⌨️</b><strong>Écrit</strong><span>Chacun tape sa réponse sur son téléphone</span></button>
+      </div>
+
+      <div class="row">
+        <div>
+          <h3>À trouver</h3>
+          <div class="seg" id="target">
+            <button data-v="any">Titre ou artiste</button>
+            <button data-v="title">Titre</button>
+            <button data-v="artist">Artiste</button>
+          </div>
+        </div>
+        <div>
+          <h3>Chansons</h3>
+          <div class="stepper" id="rounds">
+            <button data-d="-1">−</button><input type="number" min="1" max="100" id="roundsInput"><button data-d="1">+</button>
+          </div>
+        </div>
+        <div>
+          <h3>Propositions</h3>
+          <div class="seg" id="choices">
+            <button data-v="3">3</button><button data-v="4">4</button><button data-v="5">5</button><button data-v="6">6</button>
+          </div>
+        </div>
+      </div>
+
+      <h3>Musique · uniquement des tubes classés en France</h3>
+      <div class="chips" id="presets"></div>
+      <div class="row">
+        <div>
+          <h3>Années</h3>
+          <div class="years" id="years"><input type="number" id="yFrom" min="1950" max="2026"><span>→</span><input type="number" id="yTo" min="1950" max="2026"></div>
+        </div>
+        <div>
+          <h3>Classement atteint</h3>
+          <div class="seg" id="peak"><button data-v="50">Top 50</button><button data-v="10">Top 10</button><button data-v="3">Podium</button><button data-v="1">N°1</button></div>
+        </div>
+      </div>
+      <details class="other-src" id="otherSrc">
+        <summary>Autre source : playlist Deezer</summary>
+        <form id="customSource" class="custom-source">
+          <input id="customInput" placeholder="Lien d’une playlist Deezer, ou recherche" autocomplete="off">
+          <button class="btn ghost" type="submit">OK</button>
+        </form>
+      </details>
+      <div id="sourceStatus" class="source-status"></div>
+
+      <div class="rules" id="rules"></div>
+
+      <button id="startBtn" class="btn start">Lancer la partie ▶</button>
+      <div id="startError" class="start-error"></div>
+    </div>
+  </section>
+
+  <!-- JEU -->
+  <section id="game" class="screen hidden">
+    <header class="topbar">
+      <div class="round-label"><span id="roundNum">Chanson 1</span><small id="roundTotal">/ 10</small></div>
+      <div class="mode-badge" id="modeBadge"></div>
+      <div class="mini-qr" id="miniQr" title="Rejoindre"></div>
+    </header>
+
+    <div class="stage">
+      <div class="disc-wrap" id="discWrap">
+        <canvas id="viz" width="900" height="900"></canvas>
+        <svg class="timer-ring" viewBox="0 0 100 100">
+          <circle cx="50" cy="50" r="46" class="track"/>
+          <circle cx="50" cy="50" r="46" class="bar" id="timerBar"/>
+          <circle cx="50" cy="50" r="46" class="hint-mark" id="hintMark"/>
+        </svg>
+        <div class="disc" id="disc">
+          <div class="disc-label"></div>
+        </div>
+        <div class="disc-time" id="timerText">40</div>
+        <img id="revealCover" class="reveal-cover hidden" alt="">
+      </div>
+
+      <div class="center-info">
+        <div id="statusLine" class="status-line">Écoutez bien…</div>
+        <div id="revealInfo" class="reveal-info hidden"></div>
+        <div id="hintBox" class="hint-box hidden"></div>
+      </div>
+    </div>
+
+    <aside class="scoreboard glass">
+      <h3>Classement</h3>
+      <div id="scores"></div>
+    </aside>
+
+    <footer class="keys" id="keys"></footer>
+  </section>
+
+  <!-- ENTRE DEUX MANCHES -->
+  <section id="intermission" class="screen hidden">
+    <div class="inter-inner">
+      <div class="inter-num" id="interNum">Manche 1</div>
+      <div class="inter-mode" id="interMode"></div>
+      <div class="inter-music" id="interMusic"></div>
+      <div class="rules inter-rules" id="interRules"></div>
+      <div class="inter-count" id="interCount"></div>
+      <div class="inter-keys"><kbd>Espace</kbd> commencer maintenant · <kbd>P</kbd> pause</div>
+    </div>
+    <aside class="scoreboard glass inter-scores"><h3>Classement</h3><div id="interScores"></div></aside>
+  </section>
+
+  <!-- FIN -->
+  <section id="final" class="screen hidden">
+    <h1 class="final-title"><span class="grad-text">Et le gagnant est…</span></h1>
+    <div id="podium" class="podium"></div>
+    <div id="finalRest" class="final-rest"></div>
+    <div class="final-actions">
+      <button id="againBtn" class="btn">Rejouer</button>
+      <button id="lobbyBtn" class="btn ghost">Retour au salon</button>
+    </div>
+  </section>
+
+  <!-- RÈGLES -->
+  <div id="rulesModal" class="overlay modal hidden">
+    <div class="modal-card glass">
+      <div class="modal-head">
+        <h2>⚙️ Règles du jeu</h2>
+        <button class="btn ghost small" id="rulesReset">Valeurs par défaut</button>
+        <button class="close" id="rulesClose">✕</button>
+      </div>
+      <div class="rules-grid" id="rulesGrid"></div>
+    </div>
+  </div>
+
+  <!-- SURCOUCHES -->
+  <div id="countdown" class="overlay countdown hidden"><span id="countNum">3</span></div>
+
+  <div id="buzzOverlay" class="overlay buzz hidden">
+    <div class="buzz-inner">
+      <div class="avatar buzz-avatar" id="buzzAvatar"></div>
+      <div class="buzz-name" id="buzzName"></div>
+      <div class="buzz-sub">a buzzé ! <span class="mic">🎤</span></div>
+      <div class="heard" id="buzzHeard">…</div>
+      <div class="answer-bar"><i id="answerBar"></i></div>
+      <div class="buzz-keys"><kbd>V</kbd> valider &nbsp;·&nbsp; <kbd>X</kbd> refuser</div>
+    </div>
+  </div>
+
+  <div id="wrongOverlay" class="overlay wrong hidden">
+    <div class="big-x">✕</div>
+    <div class="wrong-text" id="wrongText"></div>
+  </div>
+
+  <div id="override" class="override hidden">
+    <span id="overrideText"></span>
+    <button class="btn" id="overrideBtn">Accorder quand même (A)</button>
+  </div>
+
+  <div id="closed" class="overlay unlock hidden"><button class="btn" id="closedBtn"></button></div>
+
+  <div id="unlock" class="overlay unlock hidden">
+    <button class="btn" id="unlockBtn">🔊 Cliquer pour activer le son</button>
+  </div>
+
+  <div id="winnerHero" class="overlay hero hidden">
+    <div class="rays"></div>
+    <div class="hero-inner">
+      <div class="crown">👑</div>
+      <div class="avatar hero-avatar" id="heroAvatar"></div>
+      <div class="hero-name" id="heroName"></div>
+      <div class="hero-line"><span class="hero-pts" id="heroPts"></span><span class="hero-time" id="heroTime"></span></div>
+      <div class="hero-song" id="heroSong"></div>
+    </div>
+  </div>
+
+  <canvas id="confetti" class="confetti"></canvas>
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="/env.js"></script>
+  <script src="/socket.io/socket.io.js"></script>
+  <script src="/sfx.js"></script>
+  <script src="/host.js"></script>
+</body>
+</html>

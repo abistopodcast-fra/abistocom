@@ -1,0 +1,653 @@
+// Interface téléphone : buzzer, micro, QCM, réponse tapée.
+const socket = io();
+const $ = (id) => document.getElementById(id);
+const app = $('app');
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const LETTERS = ['A', 'B', 'C', 'D', 'E', 'F'];
+const LETTER_COLORS = ['#ff3d81', '#22d3ee', '#a3e635', '#fbbf24', '#a78bfa', '#fb7185'];
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+const canSpeak = !!SR && window.isSecureContext;
+
+let S = null;
+let receivedAt = 0;
+let myId = localStorage.getItem('bt:id');
+let myName = localStorage.getItem('bt:name') || '';
+let joined = false;
+let viewKey = '';
+let roundLocal = {}; // infos locales pour la chanson en cours
+let micOk = localStorage.getItem('bt:mic') === '1';
+
+// ---------------------------------------------------------------- Connexion
+socket.on('connect', () => {
+  $('offline').classList.add('hidden');
+  if (window.ONLINE) return enterRoom(roomCode);
+  if (myId && myName) join(myName);
+});
+
+// Version site : chaque groupe a sa partie, reconnue par son code
+let roomCode = (location.pathname.match(/^\/play\/([a-z]{4})/i) || [])[1] || '';
+function enterRoom(code) {
+  if (!code) return renderRoom();
+  if (!socket.connected) {
+    roomCode = code;
+    return socket.connect();
+  }
+  socket.emit('room:enter', code, (r) => {
+    if (r.error) return renderRoom(r.error);
+    roomCode = code.toUpperCase();
+    history.replaceState(null, '', '/play/' + roomCode);
+    if (myId && myName) join(myName);
+  });
+}
+function renderRoom(error) {
+  S = null;
+  joined = false;
+  roomCode = '';
+  $('bar').classList.add('hidden');
+  viewKey = '';
+  setView(
+    'room',
+    `<h1 class="logo"><span class="grad-text">BLIND</span><br>TEST</h1>
+     <p class="sub">Entre le code affiché sur le grand écran</p>
+     <form id="roomForm" style="display:contents">
+       <input id="codeInput" class="field code" maxlength="4" placeholder="CODE" autocomplete="off" autocapitalize="characters" enterkeyhint="go">
+       <button class="btn wide" type="submit">Rejoindre</button>
+     </form>
+     ${error ? `<p class="note warn">${esc(error)}. Vérifie le code ou scanne à nouveau le QR code.</p>` : ''}`,
+    () => {
+      $('roomForm').onsubmit = (e) => {
+        e.preventDefault();
+        const c = $('codeInput').value.trim();
+        if (c.length === 4) enterRoom(c);
+      };
+    }
+  );
+}
+socket.on('room:closed', () => renderRoom('La partie est terminée'));
+socket.on('disconnect', (why) => why !== 'io server disconnect' && $('offline').classList.remove('hidden'));
+socket.on('state', (s) => {
+  S = s;
+  receivedAt = performance.now();
+  if (joined && !S.players.some((p) => p.id === myId)) {
+    // Retiré de la partie par l'écran principal
+    joined = false;
+    myId = null;
+    localStorage.removeItem('bt:id');
+  }
+  render();
+});
+socket.on('fx', (e) => {
+  if (e.type === 'wrong' && e.playerId === myId) {
+    navigator.vibrate && navigator.vibrate([60, 60, 60]);
+  }
+});
+
+function join(name) {
+  socket.emit('player:join', { name, playerId: myId, token: localStorage.getItem('bt:token') }, (r) => {
+    if (r.error) return alert(r.error);
+    myId = r.playerId;
+    myName = name;
+    joined = true;
+    localStorage.setItem('bt:id', myId);
+    localStorage.setItem('bt:token', r.token);
+    localStorage.setItem('bt:name', name);
+    keepAwake();
+    viewKey = '';
+    render();
+  });
+}
+
+async function keepAwake() {
+  try {
+    if ('wakeLock' in navigator) {
+      await navigator.wakeLock.request('screen');
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') navigator.wakeLock.request('screen').catch(() => {});
+      });
+    }
+  } catch (e) {}
+}
+
+const curManche = () => S.manche || S.settings.manches[0];
+const me = () => S && S.players.find((p) => p.id === myId);
+const playerById = (id) => (S && S.players.find((p) => p.id === id)) || { name: '?', avatar: '❔', color: '#888' };
+
+// ---------------------------------------------------------------- Reconnaissance vocale
+// Écoute « robuste » :
+// - relance automatiquement le micro s'il se coupe sans rien avoir compris (silence, bruit…)
+// - cumule tout ce qui est dit (« euh… c'est… Billie Jean ») au lieu de s'arrêter au premier mot
+// - envoie la réponse après un court silence, ou quand le joueur appuie sur « Envoyer »
+// - transmet toutes les variantes comprises au serveur, qui choisit la meilleure
+const IS_IOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const FILLERS = new Set(['euh', 'heu', 'hum', 'hmm', 'bah', 'ben', 'bon', 'alors', 'c', 'est', 'cest', 'ce', 'je', 'crois', 'pense', 'attends', 'attend', 'ah', 'oh', 'eh', 'ok', 'oui', 'non', 'mais', 'euhh', 'mmh', 'ça', 'ca', 'sais', 'pas', 'que', 'le', 'la', 'les', 'un', 'une', 'de', 'du', 'des']);
+const meaningful = (txt) =>
+  String(txt || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/g, '')
+    .split(/[^a-z0-9]+/)
+    .filter((w) => w && !FILLERS.has(w)).length > 0;
+
+let listener = null;
+function createListener({ onStart, onText, onSubmit, onFail, maxMs = 14000, silenceMs = 1400 }) {
+  if (!canSpeak) return null;
+  const L = { finals: [], interim: '', stopped: false, started: false, restarts: 0, rec: null, silenceT: null, hardT: null };
+  const until = Date.now() + maxMs;
+  const text = () => [...L.finals.map((f) => f[0]), L.interim].join(' ').replace(/\s+/g, ' ').trim();
+
+  function candidates() {
+    const out = [text()];
+    for (const f of L.finals) out.push(...f);
+    if (L.interim) out.push(L.interim);
+    // Combinaisons : chaque variante de la dernière phrase, précédée du reste
+    if (L.finals.length > 1) {
+      const head = L.finals.slice(0, -1).map((f) => f[0]).join(' ');
+      for (const alt of L.finals[L.finals.length - 1]) out.push(`${head} ${alt}`);
+    }
+    return [...new Set(out.map((x) => x.trim()).filter(Boolean))].slice(0, 15);
+  }
+
+  function submit() {
+    if (L.stopped) return;
+    const t = text();
+    if (!meaningful(t)) return fail('nothing');
+    stop();
+    onSubmit(candidates(), t);
+  }
+  function fail(reason) {
+    if (L.stopped) return;
+    stop();
+    onFail(reason);
+  }
+  function armSilence() {
+    clearTimeout(L.silenceT);
+    if (meaningful(text())) L.silenceT = setTimeout(submit, silenceMs);
+  }
+  function stop() {
+    L.stopped = true;
+    clearTimeout(L.silenceT);
+    clearTimeout(L.hardT);
+    if (L.rec) {
+      const r = L.rec;
+      L.rec = null;
+      r.onend = r.onresult = r.onerror = null;
+      try { r.abort(); } catch (e) {}
+    }
+    if (listener === L) listener = null;
+  }
+
+  function launch() {
+    if (L.stopped) return;
+    let rec;
+    try {
+      rec = new SR();
+    } catch (e) {
+      return fail('unsupported');
+    }
+    L.rec = rec;
+    rec.lang = 'fr-FR';
+    rec.interimResults = true;
+    rec.maxAlternatives = 5;
+    rec.continuous = !IS_IOS; // le mode continu est instable sur iPhone : on relance à la place
+    rec.onaudiostart = () => {
+      if (!L.started) {
+        L.started = true;
+        onStart && onStart();
+      }
+    };
+    rec.onresult = (e) => {
+      let interim = '';
+      for (let i = e.resultIndex; i < e.results.length; i++) {
+        const res = e.results[i];
+        if (res.isFinal) {
+          const alts = Array.from(res).map((a) => a.transcript.trim()).filter(Boolean);
+          if (alts.length) L.finals.push(alts);
+        } else interim += res[0].transcript;
+      }
+      L.interim = interim.trim();
+      onText(text());
+      armSilence();
+    };
+    rec.onerror = (e) => {
+      if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
+        micOk = false;
+        localStorage.removeItem('bt:mic');
+        fail('denied');
+      } else if (e.error === 'audio-capture') fail('nomic');
+    };
+    rec.onend = () => {
+      if (L.stopped || L.rec !== rec) return;
+      L.rec = null;
+      if (L.interim) {
+        L.finals.push([L.interim]);
+        L.interim = '';
+      }
+      // Le micro s'est coupé : si on a déjà quelque chose, on laisse le temps de compléter
+      if (Date.now() < until - 600 && L.restarts < 12) {
+        L.restarts++;
+        setTimeout(launch, 120);
+      } else submit();
+    };
+    try {
+      rec.start();
+    } catch (e) {
+      setTimeout(() => (L.restarts++ < 3 ? launch() : fail('start')), 250);
+    }
+  }
+
+  L.hardT = setTimeout(() => (meaningful(text()) ? submit() : fail('nothing')), maxMs);
+  L.submit = submit;
+  L.stop = stop;
+  L.text = text;
+  listener = L;
+  launch();
+  return L;
+}
+function stopListening() {
+  if (listener) listener.stop();
+}
+
+// ---------------------------------------------------------------- Rendu
+function setView(key, html, after) {
+  if (key === viewKey) return false;
+  viewKey = key;
+  app.innerHTML = html;
+  if (after) after();
+  return true;
+}
+
+function render() {
+  if (!S) return;
+  const m = me();
+  if (!joined || !m) return renderJoin();
+
+  $('bar').classList.remove('hidden');
+  $('meAvatar').textContent = m.avatar;
+  $('meAvatar').style.setProperty('--c', m.color);
+  $('meName').textContent = m.name;
+  $('meScore').textContent = m.score;
+  const rank = [...S.players].sort((a, b) => b.score - a.score).findIndex((p) => p.id === myId) + 1;
+  $('meRank').textContent = S.phase === 'lobby' ? '' : `· ${rank}${rank === 1 ? 'er' : 'e'}`;
+  document.body.style.setProperty('--c', m.color);
+
+  const r = S.round;
+  if (r && roundLocal.id !== r.id) roundLocal = { id: r.id };
+
+  switch (S.phase) {
+    case 'lobby':
+      return renderLobby(m);
+    case 'loading':
+    case 'countdown':
+      return setView('ready' + r.id, `<p class="sub">Chanson ${r.number} / ${r.total}</p><div class="big">Prépare-toi…</div><div class="result-icon">🎧</div>`);
+    case 'playing':
+    case 'answering':
+      if (curManche().mode === 'buzzer') return renderBuzzer(m, r);
+      if (curManche().mode === 'qcm') return renderQcm(m, r);
+      return renderTyped(m, r);
+    case 'reveal':
+      return renderReveal(m, r);
+    case 'final':
+      return renderFinal(m, rank);
+    case 'intermission':
+      return renderIntermission();
+  }
+}
+
+function renderJoin() {
+  $('bar').classList.add('hidden');
+  setView(
+    'join',
+    `<h1 class="logo"><span class="grad-text">BLIND</span><br>TEST</h1>
+     <p class="sub">Entre ton prénom pour rejoindre la partie</p>
+     <form id="joinForm" style="display:contents">
+       <input id="nameInput" class="field" maxlength="16" placeholder="Ton prénom" value="${esc(myName)}" autocomplete="off" enterkeyhint="go">
+       <button class="btn wide" type="submit">C’est parti !</button>
+     </form>
+     ${canSpeak ? '' : `<p class="note warn">🎤 Le micro n’est pas disponible sur ce navigateur${window.isSecureContext ? '' : ' (il faut ouvrir le lien en https)'}. Tu pourras taper tes réponses à la place.</p>`}`,
+    () => {
+      $('joinForm').onsubmit = (e) => {
+        e.preventDefault();
+        const n = $('nameInput').value.trim();
+        if (n) join(n);
+      };
+    }
+  );
+}
+
+const MODE_TXT = { buzzer: '🔔 Buzzer', qcm: '🔢 QCM', ecrit: '⌨️ Écrit' };
+function renderLobby(m) {
+  const ms = S.settings.manches;
+  const needMic = ms.some((x) => x.mode === 'buzzer');
+  setView(
+    'lobby' + JSON.stringify(ms.map((x) => [x.mode, x.rounds, x.source.label])) + micOk + m.avatar,
+    `<div class="me-big"><span class="avatar" style="--c:${m.color}">${m.avatar}</span></div>
+     <div class="big">Tu es dans la partie !</div>
+     <p class="sub">En attente du lancement sur l’écran…</p>
+     <div class="prog">${ms
+       .map((x, i) => `<span class="chip">${ms.length > 1 ? `${i + 1}. ` : ''}${MODE_TXT[x.mode]} · ${esc(x.source.label || x.source.value)}</span>`)
+       .join('')}</div>
+     ${
+       needMic && canSpeak
+         ? micOk
+           ? '<p class="note">🎤 Micro prêt</p>'
+           : `<button class="btn ghost wide" id="micTest">🎤 Activer le micro</button><p class="note" id="micNote">En mode buzzer, tu donnes ta réponse à voix haute.</p>`
+         : needMic
+           ? '<p class="note warn">Micro indisponible : après ton buzz, tu taperas ta réponse.</p>'
+           : ''
+     }
+     <button class="btn ghost" id="leave" style="margin-top:12px;font-size:13px;padding:10px 16px">Changer de prénom</button>`,
+    () => {
+      const t = $('micTest');
+      if (t)
+        t.onclick = () => {
+          $('micNote').textContent = 'Un instant…';
+          const L = createListener({
+            maxMs: 8000,
+            onStart: () => ($('micNote').textContent = '🎤 Dis par exemple « Billie Jean »…'),
+            onText: (txt) => ($('micNote').textContent = `« ${txt} »`),
+            onSubmit: (alts, txt) => {
+              micOk = true;
+              localStorage.setItem('bt:mic', '1');
+              $('micNote').textContent = `✅ Entendu : « ${txt} »`;
+              setTimeout(() => { viewKey = ''; render(); }, 1800);
+            },
+            onFail: (why) =>
+              ($('micNote').textContent =
+                why === 'denied' ? 'Micro refusé : autorise-le dans les réglages du navigateur, ou tu taperas tes réponses.' : 'Rien entendu… réessaie en parlant près du téléphone.'),
+          });
+          if (!L) $('micNote').textContent = 'Impossible de démarrer le micro.';
+        };
+      $('leave').onclick = () => {
+        joined = false;
+        viewKey = '';
+        render();
+      };
+    }
+  );
+}
+
+function renderIntermission() {
+  const x = S.manche;
+  const how = { buzzer: 'Buzze dès que tu sais, puis dis ta réponse !', qcm: 'Le premier qui choisit la bonne réponse gagne !', ecrit: 'Tape ta réponse sur ton téléphone !' }[x.mode];
+  setView(
+    'inter' + x.index,
+    `<p class="sub">Manche ${x.index + 1} sur ${x.total}</p><div class="result-icon">${MODE_TXT[x.mode].split(' ')[0]}</div>
+     <div class="big">${MODE_TXT[x.mode].split(' ').slice(1).join(' ')}</div><p class="sub">${how}</p>
+     <span class="chip">🎵 ${esc(x.source.label || x.source.value)}</span>`
+  );
+}
+
+function hintList(r) {
+  if (!r.hintShown || !r.choices) return '';
+  return `<div class="mini-choices"><div class="hint-label">💡 Indice</div>${r.choices.map((c, i) => `<div><b>${LETTERS[i]}</b>${esc(c)}</div>`).join('')}</div>`;
+}
+
+// ----- Buzzer
+function renderBuzzer(m, r) {
+  if (S.phase === 'answering' && r.buzzer === myId) return renderSpeak(m, r);
+  if (S.phase === 'answering') {
+    const b = playerById(r.buzzer);
+    return setView(
+      'other' + r.id + r.buzzer,
+      `<div class="me-big"><span class="avatar" style="--c:${b.color}">${b.avatar}</span></div><div class="big">${esc(b.name)} a buzzé !</div><p class="sub">Chut… on écoute sa réponse 🤫</p>`
+    );
+  }
+  const locked = m.locked;
+  setView(
+    'buzz' + r.id + locked + r.hintShown,
+    `${locked ? '<div class="big">Raté pour cette chanson 😬</div><p class="sub">Attends la suivante…</p>' : '<p class="sub">Appuie dès que tu as trouvé !</p>'}
+     <button class="buzzer ${locked ? 'off' : ''} ${r.hintShown ? 'small' : ''}" id="buzzBtn" style="--c:${m.color}">BUZZ</button>
+     ${hintList(r)}`,
+    () => {
+      const btn = $('buzzBtn');
+      btn.addEventListener('pointerdown', onBuzz);
+    }
+  );
+}
+
+function onBuzz(e) {
+  e.preventDefault();
+  if (!S || S.phase !== 'playing' || roundLocal.buzzing) return;
+  const btn = $('buzzBtn');
+  btn.classList.add('pressed');
+  navigator.vibrate && navigator.vibrate(80);
+  roundLocal.buzzing = true;
+  roundLocal.granted = false;
+  roundLocal.pending = null;
+  roundLocal.heard = '';
+  roundLocal.micReady = false;
+  // On démarre le micro tout de suite, dans le geste du doigt (obligatoire sur iPhone)
+  roundLocal.listening = startMic();
+  socket.emit('player:buzz', (res) => {
+    roundLocal.buzzing = false;
+    btn && btn.classList.remove('pressed');
+    if (!res || !res.ok) {
+      stopListening();
+      return;
+    }
+    roundLocal.granted = true;
+    if (!roundLocal.listening) roundLocal.micFailed = true;
+    if (roundLocal.pending) sendAnswer(roundLocal.pending);
+    viewKey = '';
+    render();
+  });
+}
+
+function startMic() {
+  const answerMs = (S.round && S.round.answerTime) || 12000;
+  return !!createListener({
+    maxMs: answerMs - 800,
+    onStart: () => {
+      roundLocal.micReady = true;
+      const st = $('micState');
+      if (st) st.textContent = 'Parle maintenant !';
+      const mb = $('micBig');
+      if (mb) mb.classList.add('live');
+    },
+    onText: (txt) => {
+      roundLocal.heard = txt;
+      const h = $('heard');
+      if (h) h.textContent = txt || '…';
+      if (roundLocal.granted) socket.emit('player:interim', txt);
+    },
+    onSubmit: (alts) => {
+      if (roundLocal.granted) sendAnswer(alts);
+      else roundLocal.pending = alts;
+    },
+    onFail: (why) => {
+      roundLocal.micFailed = true;
+      roundLocal.micWhy = why;
+      viewKey = '';
+      render();
+    },
+  });
+}
+
+function sendAnswer(alts) {
+  if (roundLocal.sent) return;
+  roundLocal.sent = true;
+  stopListening();
+  socket.emit('player:answer', alts);
+  const h = $('heard');
+  if (h) h.textContent = `« ${alts[0]} »`;
+  const st = $('micState');
+  if (st) st.textContent = 'Réponse envoyée…';
+}
+
+function renderSpeak(m, r) {
+  const typed = roundLocal.micFailed || !roundLocal.listening;
+  const why = { nothing: 'Je n’ai rien entendu 🤔', denied: 'Micro refusé', nomic: 'Micro introuvable' }[roundLocal.micWhy] || '';
+  setView(
+    'speak' + r.id + typed,
+    typed
+      ? `<div class="big">À toi ! Tape ta réponse</div>
+         ${why ? `<p class="sub">${why}</p>` : ''}
+         <form class="typed-row" id="tf"><input class="field" id="ta" placeholder="Titre ou artiste…" autocomplete="off" enterkeyhint="send"><button class="btn">OK</button></form>
+         ${canSpeak && roundLocal.micWhy !== 'denied' ? '<button class="btn ghost" id="retryMic">🎤 Réessayer au micro</button>' : ''}
+         <div class="timer-line"><i id="tl"></i></div>${hintList(r)}`
+      : `<div class="mic-big ${roundLocal.micReady ? 'live' : ''}" id="micBig" style="--c:${m.color}">🎤</div>
+         <div class="big" id="micState">${roundLocal.micReady ? 'Parle maintenant !' : 'Un instant…'}</div>
+         <div class="heard" id="heard">${esc(roundLocal.heard || '…')}</div>
+         <div class="timer-line"><i id="tl"></i></div>
+         <div class="speak-actions">
+           <button class="btn" id="sendNow">✅ Envoyer</button>
+           <button class="btn ghost" id="toType">⌨️ Taper</button>
+         </div>${hintList(r)}`,
+    () => {
+      const tf = $('tf');
+      if (tf) {
+        $('ta').focus();
+        tf.onsubmit = (e) => {
+          e.preventDefault();
+          const v = $('ta').value.trim();
+          if (v) sendAnswer([v]);
+        };
+      }
+      const rm = $('retryMic');
+      if (rm)
+        rm.onclick = () => {
+          roundLocal.micFailed = false;
+          roundLocal.micWhy = '';
+          roundLocal.micReady = false;
+          roundLocal.listening = startMic();
+          viewKey = '';
+          render();
+        };
+      const sn = $('sendNow');
+      if (sn) sn.onclick = () => listener && listener.submit();
+      const tt = $('toType');
+      if (tt)
+        tt.onclick = () => {
+          stopListening();
+          roundLocal.micFailed = true;
+          roundLocal.micWhy = '';
+          viewKey = '';
+          render();
+        };
+    }
+  );
+}
+
+// ----- QCM
+function renderQcm(m, r) {
+  if (m.locked) {
+    return setView('qcmout' + r.id, `<div class="result-icon">❌</div><div class="big">Mauvaise réponse</div><p class="sub">Tu es éliminé pour cette chanson… croise les doigts !</p>`);
+  }
+  const mine = roundLocal.pick;
+  setView(
+    'qcm' + r.id + (mine ?? ''),
+    `<p class="sub">Chanson ${r.number} / ${r.total} · ${mine == null ? 'Le premier qui trouve gagne !' : 'Réponse envoyée…'}</p>
+     <div class="qcm ${mine == null ? '' : 'done'}" id="qcm">
+       ${(r.choices || [])
+         .map((c, i) => `<button data-i="${i}" class="${mine === i ? 'mine' : ''}"><span class="letter" style="background:${LETTER_COLORS[i]}">${LETTERS[i]}</span>${esc(c)}</button>`)
+         .join('')}
+     </div>
+     <div class="timer-line"><i id="tl"></i></div>`,
+    () => {
+      $('qcm').onclick = (e) => {
+        const b = e.target.closest('button');
+        if (!b || roundLocal.pick != null) return;
+        const i = Number(b.dataset.i);
+        roundLocal.pick = i;
+        navigator.vibrate && navigator.vibrate(40);
+        socket.emit('player:pick', i, (res) => {
+          if (res && res.correct === false) navigator.vibrate && navigator.vibrate([60, 60, 60]);
+        });
+        viewKey = '';
+        render();
+      };
+    }
+  );
+}
+
+// ----- Réponse écrite
+function renderTyped(m, r) {
+  if (m.locked && !m.found) {
+    return setView('out' + r.id, `<div class="result-icon">😬</div><div class="big">Plus d’essais</div><p class="sub">Attends la réponse…</p>`);
+  }
+  if (m.found) {
+    return setView('found' + r.id, `<div class="result-icon">✅</div><div class="big">Trouvé !</div><div class="result-pts">+${roundLocal.points || ''}</div><p class="sub">Attends les autres…</p>`);
+  }
+  const placeholder = { any: 'Titre ou artiste…', title: 'Titre de la chanson…', artist: 'Nom de l’artiste…' }[curManche().target];
+  const fresh = setView(
+    'typed' + r.id,
+    `<p class="sub">Chanson ${r.number} / ${r.total}</p>
+     <div class="big" id="tmsg">Tape ta réponse !</div>
+     <form class="typed-row" id="tf"><input class="field" id="ta" placeholder="${placeholder}" autocomplete="off" autocorrect="off" enterkeyhint="send"><button class="btn">OK</button></form>
+     <div class="timer-line"><i id="tl"></i></div>
+     <div id="hint"></div>`,
+    () => {
+      $('ta').focus();
+      $('tf').onsubmit = (e) => {
+        e.preventDefault();
+        const input = $('ta');
+        const v = input.value.trim();
+        if (!v) return;
+        socket.emit('player:typed', v, (res) => {
+          if (res && res.ok) {
+            roundLocal.points = res.points;
+            navigator.vibrate && navigator.vibrate(80);
+            render();
+          } else {
+            navigator.vibrate && navigator.vibrate([40, 40, 40]);
+            const msg = $('tmsg');
+            msg.textContent = `Non, pas « ${v} »` + (res && res.left ? ` (${res.left} essai${res.left > 1 ? 's' : ''} restant${res.left > 1 ? 's' : ''})` : '');
+            msg.classList.add('flash-red');
+            input.classList.remove('wrong-shake');
+            void input.offsetWidth;
+            input.classList.add('wrong-shake');
+            input.select();
+          }
+        });
+      };
+    }
+  );
+  const hint = $('hint');
+  const want = r.hintShown ? 'y' : 'n';
+  if (hint && (fresh || hint.dataset.v !== want)) {
+    hint.dataset.v = want;
+    hint.innerHTML = hintList(r);
+  }
+}
+
+// ----- Réponse
+function renderReveal(m, r) {
+  stopListening();
+  const rv = r.reveal;
+  const mineRes = rv.results.find((x) => x.playerId === myId);
+  const winner = rv.winner && rv.winner !== myId ? playerById(rv.winner) : null;
+  setView(
+    'reveal' + r.id,
+    `${
+      mineRes
+        ? `<div class="result-icon">${rv.results[0] === mineRes ? '🏆' : '🎉'}</div><div class="big">${rv.results[0] === mineRes ? 'Le plus rapide !' : 'Bravo !'}</div><div class="result-pts">+${mineRes.points}</div>${mineRes.time != null ? `<p class="sub">en ${(mineRes.time / 1000).toFixed(1).replace('.', ',')} s</p>` : ''}`
+        : `<div class="result-icon">${winner ? '😅' : '🤷'}</div><div class="big">${winner ? `${esc(winner.name)} a trouvé` : 'Personne n’a trouvé'}</div>`
+    }
+     <div class="track">${rv.cover ? `<img src="${esc(rv.cover)}" alt="">` : ''}<div><b>${esc(rv.title)}</b><span>${esc(rv.artist)}</span></div></div>`
+  );
+}
+
+function renderFinal(m, rank) {
+  const icon = rank === 1 ? '🏆' : rank === 2 ? '🥈' : rank === 3 ? '🥉' : '🎵';
+  setView(
+    'final' + m.score + rank,
+    `<div class="result-icon">${icon}</div>
+     <div class="big">${rank === 1 ? 'Victoire !' : `${rank}${rank === 1 ? 'er' : 'e'} place`}</div>
+     <div class="result-pts">${m.score} pts</div>
+     <p class="sub">Regarde le podium sur l’écran !</p>`
+  );
+}
+
+// ---------------------------------------------------------------- Barre de temps
+function tickLoop() {
+  requestAnimationFrame(tickLoop);
+  const tl = document.getElementById('tl');
+  if (!tl || !S || !S.round) return;
+  const r = S.round;
+  const dt = performance.now() - receivedAt;
+  let frac;
+  if (S.phase === 'answering') frac = Math.max(0, (r.answerRemaining - dt) / r.answerTime);
+  else frac = 1 - Math.min(1, (r.elapsed + (r.running ? dt : 0)) / r.duration);
+  tl.style.width = `${frac * 100}%`;
+}
+requestAnimationFrame(tickLoop);
