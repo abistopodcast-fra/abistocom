@@ -3,6 +3,19 @@ const socket = io();
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
+const load = (k) => { try { return JSON.parse(localStorage.getItem(k)); } catch (e) { return null; } };
+const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
+function setRule(k, v) {
+  save('bt:rules', { ...load('bt:rules'), [k]: v });
+  socket.emit('host:rules', { [k]: v });
+}
+// Retient la chanson qui vient d'être dévoilée
+function remember(key) {
+  const list = (load('bt:played') || []).filter((k) => k !== key);
+  list.push(key);
+  save('bt:played', list.slice(-1500));
+}
+
 const ALL_YEARS = [1950, 2026];
 const DECADES = [
   { label: '📻 Années 50', short: '50', range: [1950, 1959] },
@@ -14,6 +27,36 @@ const DECADES = [
   { label: '📱 Années 2010', short: '2010', range: [2010, 2019] },
   { label: '🔥 Années 2020', short: '2020', range: [2020, 2026] },
 ];
+const THEMES = [
+  { key: 'disney', label: '🏰 Disney (en français)', short: 'Disney' },
+  { key: 'films', label: '🎬 Musiques de films', short: 'Films' },
+  { key: 'jeux', label: '🎮 Jeux vidéo', short: 'Jeux vidéo' },
+  { key: 'tele', label: '📺 Séries & dessins animés', short: 'Télé' },
+  { key: 'soiree', label: '🥳 Fête entre amis', short: 'Fête', mood: true },
+  { key: 'famille', label: '👨‍👩‍👧 Hits familiaux', short: 'Famille', mood: true },
+  { key: 'francais', label: '🥖 Hits français', short: 'Hits français', mood: true },
+  { key: 'feria', label: '🐂 Féria', short: 'Féria', mood: true },
+  { key: 'ete', label: '🏖️ Tubes de l’été', short: 'Été', mood: true },
+  { key: 'disco', label: '✨ Disco & funk', short: 'Disco', mood: true },
+  { key: 'dance', label: '🎧 Dance & électro', short: 'Dance', mood: true },
+  { key: 'rock', label: '🎸 Rock', short: 'Rock', mood: true },
+  { key: 'slows', label: '❤️ Slows', short: 'Slows', mood: true },
+  { key: 'noel', label: '🎄 Noël', short: 'Noël', mood: true },
+];
+const themesOf = (source) => (source.type === 'theme' ? THEMES.filter((t) => source.value.split(',').includes(t.key)) : []);
+// Ce qu'il faut trouver, selon la musique choisie
+function targetText(m) {
+  const picked = themesOf(m.source);
+  const k = picked.filter((t) => !t.mood).map((t) => t.key);
+  if (!k.length) return TARGET_LABEL[m.target];
+  const works = [];
+  if (k.includes('films') || k.includes('disney')) works.push('le film');
+  if (k.includes('tele')) works.push('la série');
+  if (k.includes('jeux')) works.push('le jeu vidéo');
+  if (picked.some((t) => t.mood)) return `${TARGET_LABEL[m.target]} (ou ${works.join(', ')})`;
+  if (k.length === 1 && k[0] === 'disney') return 'le film ou la chanson';
+  return works.join(' ou ');
+}
 const sameRange = (a, b) => a[0] === b[0] && a[1] === b[1];
 // « 1980-1989-50 » ou « 1960-1969,1980-1989-50 » : une ou plusieurs périodes, puis le classement
 const parseTop = (v) => {
@@ -53,7 +96,15 @@ let overrideTimer = null;
 socket.on('connect', () => {
   let creds = null;
   try { creds = JSON.parse(sessionStorage.getItem('bt:room')); } catch (e) {}
-  socket.emit('host:hello', creds, showJoin);
+  socket.emit('host:hello', creds, (info) => {
+    showJoin(info);
+    if (info.error) return;
+    // Cet écran se souvient des règles choisies et des chansons déjà passées, d'une soirée à l'autre
+    const rules = load('bt:rules');
+    if (rules) socket.emit('host:rules', rules);
+    const played = load('bt:played');
+    if (Array.isArray(played)) socket.emit('host:played', played);
+  });
 });
 socket.on('join-info', showJoin);
 socket.on('room:closed', () => closed('Partie terminée (inactive) — en créer une nouvelle'));
@@ -85,6 +136,7 @@ socket.on('state', (s) => {
   const prev = S;
   S = s;
   receivedAt = performance.now();
+  if (s.round && s.round.reveal && !(prev && prev.round && prev.round.reveal && prev.round.id === s.round.id)) remember(s.round.reveal.key);
   render(prev);
 });
 socket.on('fx', onFx);
@@ -235,21 +287,29 @@ let selM = 0; // manche sélectionnée dans le salon
 const MODE_ICON = { buzzer: '🔔', qcm: '🔢', ecrit: '⌨️' };
 const MODE_NAME = { buzzer: 'Buzzer', qcm: 'QCM', ecrit: 'Écrit' };
 
+const pts = (v) => `<b>${v} pt${Math.abs(v) > 1 ? 's' : ''}</b>`;
+// Explique le barème choisi pour ce jeu
+function scoreText(prefix, R, flat) {
+  const k = R[`${prefix}Scoring`];
+  const P = (x) => R[`${prefix}${x}`];
+  if (k === 'podium') return `Tous ceux qui trouvent marquent : 1er ${pts(P('Pts1'))}, 2e ${pts(P('Pts2'))}, 3e ${pts(P('Pts3'))}, les suivants ${pts(P('PtsOther'))}`;
+  if (k === 'speed') return `${prefix === 'buzzer' ? 'Plus il buzze vite, plus il marque' : 'Tous ceux qui trouvent marquent, et plus on est rapide, plus on marque'} : de ${pts(P('SpeedMax'))} à ${pts(Math.min(P('SpeedMax'), P('SpeedMin')))}`;
+  if (prefix === 'buzzer') return `Bonne réponse : ${flat}`;
+  return k === 'first' ? `<b>Seul le premier qui trouve</b> marque ${flat}, et la chanson s’arrête` : `<b>Tous ceux qui trouvent</b> marquent ${flat}`;
+}
 function rulesText(m, R) {
-  const t = TARGET_LABEL[m.target];
+  const t = targetText(m);
   const hint = R.hintEnabled ? ` · indice (${m.choices} propositions) à ${R.hintDelay} s` : ' · pas d’indice';
-  const after = (v) => (R.hintEnabled ? ` · après l’indice : <b>${v} pt${Math.abs(v) > 1 ? 's' : ''}</b>` : '');
-  return (
-    {
-      buzzer: `Le premier qui buzze coupe la musique et dit sa réponse dans son téléphone (${R.answerTime} s). Il faut trouver <b>${t}</b>.<br>
-      Bonne réponse : <b>${R.buzzerBeforeHint} pts</b>${after(R.buzzerAfterHint)}${hint}<br>
-      Erreur : ${R.wrongPenalty ? `<b>−${R.wrongPenalty} pt${R.wrongPenalty > 1 ? 's' : ''}</b>, ` : ''}la musique reprend${R.lockAfterWrong ? ' et il ne peut plus buzzer sur cette chanson' : ''}.`,
-      qcm: `${m.choices} propositions sur les téléphones (${R.qcmTime} s max). Il faut trouver <b>${t}</b>.<br>
-      <b>Le premier qui choisit la bonne réponse</b> gagne <b>${R.qcmCorrect} pt${R.qcmCorrect > 1 ? 's' : ''}</b> et la chanson s’arrête. Une erreur : éliminé pour cette chanson${R.qcmWrongPenalty ? ` (<b>−${R.qcmWrongPenalty}</b>)` : ''}.`,
-      ecrit: `Chacun tape sa réponse sur son téléphone, ${R.typedMaxTries ? `${R.typedMaxTries} essai${R.typedMaxTries > 1 ? 's' : ''} max` : 'autant d’essais qu’il veut'}. Il faut trouver <b>${t}</b>.<br>
-      Bonne réponse : <b>${R.typedBeforeHint} pts</b>${after(R.typedAfterHint)}${hint}.`,
-    }[m.mode] + '<br>Personne ne trouve : 0 point.'
-  );
+  const flat = (a, b) => `${pts(a)}${R.hintEnabled ? ` (${pts(b)} après l’indice)` : ''}`;
+  return {
+    buzzer: () => `Le premier qui buzze coupe la musique et dit sa réponse dans son téléphone (${R.answerTime} s). Il faut trouver <b>${t}</b>.<br>
+      ${scoreText('buzzer', R, flat(R.buzzerBeforeHint, R.buzzerAfterHint))}${hint}.<br>
+      Erreur : ${R.wrongPenalty ? `<b>−${R.wrongPenalty}</b>, ` : ''}la musique reprend${R.lockAfterWrong ? ' et il ne peut plus buzzer sur cette chanson' : ''}.`,
+    qcm: () => `${m.choices} propositions sur les téléphones (${R.qcmTime} s max), une seule réponse chacun. Il faut trouver <b>${t}</b>.<br>
+      ${scoreText('qcm', R, pts(R.qcmCorrect))}.${R.qcmWrongPenalty ? ` Erreur : <b>−${R.qcmWrongPenalty}</b>.` : ''}`,
+    ecrit: () => `Chacun tape sa réponse sur son téléphone, ${R.typedMaxTries ? `${R.typedMaxTries} essai${R.typedMaxTries > 1 ? 's' : ''} max` : 'autant d’essais qu’il veut'}. Il faut trouver <b>${t}</b>.<br>
+      ${scoreText('typed', R, flat(R.typedBeforeHint, R.typedAfterHint))}${hint}.`,
+  }[m.mode]();
 }
 
 function renderLobby() {
@@ -279,6 +339,12 @@ function renderLobby() {
   if (document.activeElement !== $('roundsInput')) $('roundsInput').value = m.rounds;
 
   const top = m.source.type === 'top50' ? parseTop(m.source.value) : null;
+  const themed = themesOf(m.source);
+  const chips = (list) => list.map((t) => `<button data-k="${t.key}" class="${themed.includes(t) ? 'on' : ''}">${t.label}</button>`).join('');
+  $('moods').innerHTML = chips(THEMES.filter((t) => t.mood));
+  $('themes').innerHTML = chips(THEMES.filter((t) => !t.mood));
+  $('targetBox').classList.toggle('hidden', themed.length > 0 && !themed.some((t) => t.mood));
+  document.querySelectorAll('.top50-only').forEach((el) => el.classList.toggle('hidden', themed.length > 0));
   const picked = top ? decadesOf(top.ranges) : [];
   $('presets').innerHTML =
     `<button data-all="1" class="${top && isAll(top.ranges) ? 'on' : ''}">🌍 Toutes les époques</button>` +
@@ -293,11 +359,13 @@ function renderLobby() {
   let html = '';
   if (src.status === 'loading') html = `<div class="spinner"></div> Chargement de « ${esc(src.label)} »…`;
   else if (src.status === 'ready')
-    html = `${src.picture ? `<img src="${esc(src.picture)}" alt="">` : '🎵'} <div><b>${esc(src.name)}</b><br>${src.count} titres disponibles${src.count < m.rounds ? ` (seulement ${src.count} chansons seront jouées)` : ''}</div>`;
+    html = `${src.picture ? `<img src="${esc(src.picture)}" alt="">` : '🎵'} <div><b>${esc(src.name)}</b><br>${src.count} titres disponibles${src.fresh != null && src.fresh < src.count ? ` · ${src.fresh} jamais passés` : ''}${src.count < m.rounds ? ` (seulement ${src.count} chansons seront jouées)` : ''}</div>`;
   else if (src.status === 'error') html = `<span class="err">⚠️ ${esc(src.error)}</span>`;
   $('sourceStatus').innerHTML = html;
 
-  $('rules').innerHTML = rulesText(m, R);
+  $('rules').innerHTML = `${rulesText(m, R)}<button class="btn ghost small" id="editRules">✏️ Changer les règles ${m.mode === 'ecrit' ? 'de l’' : 'du '}${MODE_NAME[m.mode]}</button>`;
+  $('editRules').onclick = () => openRules(m.mode);
+  document.querySelector('#modes [data-mode="qcm"] span').textContent = R.qcmScoring === 'first' ? 'Le premier qui trouve la bonne réponse gagne' : 'Chacun choisit parmi les propositions';
 
   const players = S.players;
   $('playerCount').textContent = `${players.length} joueur${players.length > 1 ? 's' : ''}`;
@@ -374,6 +442,14 @@ $('presets').onclick = (e) => {
   const cur = decadesOf(ranges);
   setTop50(DECADES.filter((x) => (x === d ? !cur.includes(d) : cur.includes(x))).map((x) => x.range), peak);
 };
+$('moods').onclick = $('themes').onclick = (e) => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  const cur = themesOf(S.settings.manches[selM].source);
+  const next = THEMES.filter((t) => (t.key === b.dataset.k ? !cur.includes(t) : cur.includes(t)));
+  if (!next.length) return setTop50([ALL_YEARS], 50);
+  setManche({ source: { type: 'theme', value: next.map((t) => t.key).join(','), label: next.map((t) => t.short).join(' + ') } });
+};
 $('yFrom').onchange = $('yTo').onchange = () => {
   const year = (v, def) => Math.max(1950, Math.min(2026, Math.round(Number(v)) || def));
   const from = year($('yFrom').value, 1950);
@@ -406,71 +482,110 @@ $('startBtn').onclick = () => {
 };
 
 // ----- Fenêtre « Règles du jeu »
+const SCORING = {
+  first: ['🥇 Le premier', 'Seul le premier qui trouve marque, la chanson s’arrête'],
+  same: ['🤝 Tous pareil', 'Tous ceux qui trouvent marquent la même chose'],
+  podium: ['🏅 Podium', 'Tous ceux qui trouvent marquent, selon leur ordre d’arrivée'],
+  speed: ['⚡ Vitesse', 'Plus on trouve vite, plus on marque'],
+};
+// Réglages de points à montrer selon le barème
+const scoringRows = (p, first, rest) => [
+  [`${p}Scoring`, 'Qui marque des points ?', SCORING],
+  ...first.map((x) => [...x, (R) => ['first', 'same'].includes(R[`${p}Scoring`])]),
+  ...(p === 'buzzer' ? [] : [['Pts1', '1er'], ['Pts2', '2e'], ['Pts3', '3e'], ['PtsOther', 'Les suivants']].map(([k, l]) => [p + k, `Points : ${l}`, null, (R) => R[`${p}Scoring`] === 'podium'])),
+  ...[['SpeedMax', 'Points si réponse immédiate'], ['SpeedMin', 'Points à la dernière seconde']].map(([k, l]) => [p + k, l, null, (R) => R[`${p}Scoring`] === 'speed']),
+  ...rest,
+];
+const BUZZ_SCORING = { same: ['🔔 Points fixes', 'Le plus rapide à buzzer répond, pour un nombre de points fixe'], speed: ['⚡ Vitesse', 'Plus on buzze vite, plus on marque'] };
+const RAP = { none: ['Aucun', 'Aucune chanson de rap'], few: ['Un peu', 'Une chanson sur 10 au maximum'], all: ['Sans limite', 'Le rap est tiré au sort comme le reste'] };
+// [titre, jeu concerné, [[règle, libellé, choix, condition d'affichage]]]
 const RULE_GROUPS = [
-  ['🔔 Buzzer', [
-    ['buzzerBeforeHint', 'Points avant l’indice'],
-    ['buzzerAfterHint', 'Points après l’indice'],
+  ['🔔 Buzzer', 'buzzer', scoringRows('buzzer', [['buzzerBeforeHint', 'Points avant l’indice', null], ['buzzerAfterHint', 'Points après l’indice', null]], [
     ['wrongPenalty', 'Points perdus si erreur'],
     ['lockAfterWrong', 'Bloqué après une erreur'],
     ['answerTime', 'Temps pour répondre (s)'],
-  ]],
-  ['🔢 QCM', [
-    ['qcmCorrect', 'Points du premier qui trouve'],
+  ]).map((x) => (x[0] === 'buzzerScoring' ? [x[0], 'Comment marque-t-on ?', BUZZ_SCORING] : x))],
+  ['🔢 QCM', 'qcm', scoringRows('qcm', [['qcmCorrect', 'Points si bonne réponse', null]], [
     ['qcmWrongPenalty', 'Points perdus si erreur'],
     ['qcmTime', 'Temps pour répondre (s)'],
-  ]],
-  ['⌨️ Écrit', [
-    ['typedBeforeHint', 'Points avant l’indice'],
-    ['typedAfterHint', 'Points après l’indice'],
-    ['typedMaxTries', 'Essais max (0 = illimité)'],
-  ]],
-  ['⏱️ Temps & indice', [
+  ])],
+  ['⌨️ Écrit', 'ecrit', scoringRows('typed', [['typedBeforeHint', 'Points avant l’indice', null], ['typedAfterHint', 'Points après l’indice', null]], [['typedMaxTries', 'Essais max (0 = illimité)']])],
+  ['⏱️ Temps & indice', '', [
     ['hintEnabled', 'Indice (propositions)'],
     ['hintDelay', 'Indice au bout de (s)'],
     ['roundTime', 'Durée max d’une chanson (s)'],
     ['autoNext', 'Chanson suivante automatique'],
     ['revealTime', 'Affichage de la réponse (s)'],
   ]],
+  ['🎵 Choix des chansons', '', [
+    ['family', 'Écarter les paroles grossières'],
+    ['rap', 'Rap', RAP],
+    ['avoidRepeat', 'Éviter les chansons déjà passées'],
+  ]],
 ];
+let rulesMode = ''; // jeu mis en avant dans la fenêtre
 
 function renderRules() {
   const R = S.settings.rules;
   const focused = document.activeElement && document.activeElement.dataset.rule;
   $('rulesGrid').innerHTML = RULE_GROUPS.map(
-    ([title, items]) => `<div class="rgroup"><h4>${title}</h4>${items
-      .map(([k, label]) => {
+    ([title, mode, items]) => `<div class="rgroup ${mode && mode === rulesMode ? 'focus' : ''}"><h4>${title}</h4>${items
+      .filter((x) => !x[3] || x[3](R))
+      .map(([k, label, opts]) => {
         const v = R[k];
+        if (opts)
+          return `<div class="rchoice"><label>${label}</label><div class="seg">${Object.entries(opts)
+            .map(([o, [name]]) => `<button data-opt="${k}" data-v="${o}" class="${o === v ? 'on' : ''}">${name}</button>`)
+            .join('')}</div><small>${opts[v][1]}</small></div>`;
         const ctl =
           typeof v === 'boolean'
             ? `<button class="toggle ${v ? 'on' : ''}" data-toggle="${k}"></button>`
             : `<div class="stepper"><button data-step="${k}" data-d="-1">−</button><input type="number" data-rule="${k}" value="${v}"><button data-step="${k}" data-d="1">+</button></div>`;
         return `<div class="ritem"><label>${label}</label>${ctl}</div>`;
       })
-      .join('')}</div>`
+      .join('')}${
+      title.startsWith('🎵') && S.playedCount
+        ? `<div class="ritem"><label>${S.playedCount} chanson${S.playedCount > 1 ? 's' : ''} déjà passée${S.playedCount > 1 ? 's' : ''}</label><button class="btn ghost small" data-forget="1">Oublier</button></div>`
+        : ''
+    }</div>`
   ).join('');
   if (focused) {
     const el = $('rulesGrid').querySelector(`[data-rule="${focused}"]`);
     if (el) el.focus();
   }
 }
-$('rulesBtn').onclick = () => {
+function openRules(mode) {
+  rulesMode = mode || '';
   $('rulesModal').classList.remove('hidden');
   renderRules();
-};
+  const f = $('rulesGrid').querySelector('.focus');
+  if (f) f.scrollIntoView({ block: 'nearest' });
+}
+$('rulesBtn').onclick = () => openRules();
 $('rulesClose').onclick = () => $('rulesModal').classList.add('hidden');
 $('rulesModal').onclick = (e) => {
   if (e.target.id === 'rulesModal') $('rulesModal').classList.add('hidden');
 };
-$('rulesReset').onclick = () => socket.emit('host:resetRules');
+$('rulesReset').onclick = () => {
+  localStorage.removeItem('bt:rules');
+  socket.emit('host:resetRules');
+};
 $('rulesGrid').onclick = (e) => {
-  const t = e.target.closest('[data-toggle]');
-  if (t) return socket.emit('host:rules', { [t.dataset.toggle]: !S.settings.rules[t.dataset.toggle] });
-  const st = e.target.closest('[data-step]');
-  if (st) socket.emit('host:rules', { [st.dataset.step]: S.settings.rules[st.dataset.step] + Number(st.dataset.d) });
+  const b = e.target.closest('button');
+  if (!b) return;
+  const R = S.settings.rules;
+  const d = b.dataset;
+  if (d.opt) setRule(d.opt, d.v);
+  else if (d.toggle) setRule(d.toggle, !R[d.toggle]);
+  else if (d.step) setRule(d.step, R[d.step] + Number(d.d));
+  else if (d.forget) {
+    localStorage.removeItem('bt:played');
+    socket.emit('host:forget');
+  }
 };
 $('rulesGrid').onchange = (e) => {
   const k = e.target.dataset.rule;
-  if (k) socket.emit('host:rules', { [k]: Number(e.target.value) });
+  if (k) setRule(k, Number(e.target.value));
 };
 
 // ----- Entre deux manches
@@ -491,7 +606,7 @@ function renderGame(prev) {
   if (!r || !s) return;
   $('roundNum').textContent = `Chanson ${r.number}`;
   $('roundTotal').textContent = `/ ${r.total}`;
-  $('modeBadge').textContent = `${s.total > 1 ? `Manche ${s.index + 1}/${s.total} · ` : ''}${MODE_LABEL[s.mode]} · ${TARGET_LABEL[s.target]}`;
+  $('modeBadge').textContent = `${s.total > 1 ? `Manche ${s.index + 1}/${s.total} · ` : ''}${MODE_LABEL[s.mode]} · ${targetText(s)}`;
   const pt = (v) => `${v} point${Math.abs(v) > 1 ? 's' : ''}`;
 
   const isReveal = S.phase === 'reveal';
@@ -518,10 +633,13 @@ function renderGame(prev) {
   else if (S.phase === 'playing' || S.phase === 'answering') {
     if (s.mode === 'buzzer') {
       const locked = S.players.filter((p) => p.locked).length;
-      status = `Buzzez dès que vous savez !<small>${r.hintShown ? `Indice affiché : ${pt(R.buzzerAfterHint)}` : `Bonne réponse : ${pt(R.buzzerBeforeHint)}`}${locked ? ` · ${locked} éliminé${locked > 1 ? 's' : ''} sur cette chanson` : ''}</small>`;
+      status = `Buzzez dès que vous savez !<small>${R.buzzerScoring === 'speed' ? 'Plus c’est rapide, plus ça rapporte' : r.hintShown ? `Indice affiché : ${pt(R.buzzerAfterHint)}` : `Bonne réponse : ${pt(R.buzzerBeforeHint)}`}${locked ? ` · ${locked} éliminé${locked > 1 ? 's' : ''} sur cette chanson` : ''}</small>`;
     } else if (s.mode === 'ecrit') {
       const n = S.players.filter((p) => p.found).length;
-      status = `Tapez votre réponse !<small>${n} / ${cp.length} ont trouvé${r.hintShown ? ` · indice affiché : ${pt(R.typedAfterHint)}` : ''}</small>`;
+      status = `Tapez votre réponse !<small>${n} / ${cp.length} ont trouvé${R.typedScoring === 'first' ? ' · seul le premier marque' : ['podium', 'speed'].includes(R.typedScoring) ? ' · les plus rapides marquent plus' : r.hintShown ? ` · indice affiché : ${pt(R.typedAfterHint)}` : ''}</small>`;
+    } else if (R.qcmScoring !== 'first') {
+      const n = cp.filter((p) => p.answered).length;
+      status = `Choisissez votre réponse !<small>${n} / ${cp.length} ont répondu${R.qcmScoring === 'same' ? '' : ' · les plus rapides marquent plus'}</small>`;
     } else {
       const n = S.players.filter((p) => p.locked).length;
       status = `Le premier qui trouve gagne !<small>${n ? `${n} éliminé${n > 1 ? 's' : ''} sur cette chanson` : 'Une seule chance chacun'}</small>`;
@@ -611,7 +729,7 @@ function renderScores(prev, box = $('scores')) {
       box.appendChild(el);
     }
     existing.delete(p.id);
-    const tag = p.locked ? '🔇' : p.found || p.answered ? '✅' : '';
+    const tag = p.locked ? '🔇' : p.found ? '✅' : p.answered && S.phase === 'playing' ? '☑️' : '';
     el.innerHTML = `<span class="rank">${i + 1}</span><span class="avatar" style="--c:${p.color}">${p.avatar}</span><span class="nm">${esc(p.name)}</span><span class="tag">${tag}</span><span class="pts">${p.score}</span>`;
     el.style.transform = `translateY(${i * 3.8}em)`;
     el.classList.toggle('locked', p.locked);

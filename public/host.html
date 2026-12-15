@@ -45,7 +45,7 @@
       </div>
 
       <div class="row">
-        <div>
+        <div id="targetBox">
           <h3>À trouver</h3>
           <div class="seg" id="target">
             <button data-v="any">Titre ou artiste</button>
@@ -67,10 +67,14 @@
         </div>
       </div>
 
-      <h3>Musique · uniquement des tubes classés en France</h3>
+      <h3>Musique · par ambiance</h3>
+      <div class="chips" id="moods"></div>
+      <h3>Ou par décennie · les tubes classés en France</h3>
       <div class="chips" id="presets"></div>
-      <p class="chips-tip">Tu peux choisir plusieurs décennies.</p>
-      <div class="row">
+      <h3>Ou à l’écran · on devine le film, la série ou le jeu</h3>
+      <div class="chips" id="themes"></div>
+      <p class="chips-tip">Tu peux en choisir plusieurs : des décennies ensemble, ou des ambiances et des films ensemble.</p>
+      <div class="row top50-only">
         <div>
           <h3>Années</h3>
           <div class="years" id="years"><input type="number" id="yFrom" min="1950" max="2026"><span>→</span><input type="number" id="yTo" min="1950" max="2026"></div>

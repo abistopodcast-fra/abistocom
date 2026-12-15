@@ -109,6 +109,19 @@ async function keepAwake() {
 }
 
 const curManche = () => S.manche || S.settings.manches[0];
+// Ce qu'on peut répondre, selon la musique choisie
+function answerHint() {
+  const { source, target } = curManche();
+  if (source.type === 'theme') {
+    const one = { jeux: 'Nom du jeu vidéo…', disney: 'Film ou chanson…', films: 'Nom du film…', tele: 'Nom de la série…' }[source.value];
+    if (one) return one;
+    const keys = source.value.split(',');
+    const works = keys.filter((k) => ['jeux', 'disney', 'films', 'tele'].includes(k));
+    if (works.length === keys.length) return 'Film, série ou jeu…';
+    if (works.length) return 'Ta réponse…';
+  }
+  return { any: 'Titre ou artiste…', title: 'Titre de la chanson…', artist: 'Nom de l’artiste…' }[target];
+}
 const me = () => S && S.players.find((p) => p.id === myId);
 const playerById = (id) => (S && S.players.find((p) => p.id === id)) || { name: '?', avatar: '❔', color: '#888' };
 
@@ -368,7 +381,7 @@ function renderLobby(m) {
 
 function renderIntermission() {
   const x = S.manche;
-  const how = { buzzer: 'Buzze dès que tu sais, puis dis ta réponse !', qcm: 'Le premier qui choisit la bonne réponse gagne !', ecrit: 'Tape ta réponse sur ton téléphone !' }[x.mode];
+  const how = { buzzer: 'Buzze dès que tu sais, puis dis ta réponse !', qcm: S.settings.rules.qcmScoring === 'first' ? 'Le premier qui choisit la bonne réponse gagne !' : 'Choisis ta réponse : une seule chance !', ecrit: 'Tape ta réponse sur ton téléphone !' }[x.mode];
   setView(
     'inter' + x.index,
     `<p class="sub">Manche ${x.index + 1} sur ${x.total}</p><div class="result-icon">${MODE_TXT[x.mode].split(' ')[0]}</div>
@@ -482,7 +495,7 @@ function renderSpeak(m, r) {
     typed
       ? `<div class="big">À toi ! Tape ta réponse</div>
          ${why ? `<p class="sub">${why}</p>` : ''}
-         <form class="typed-row" id="tf"><input class="field" id="ta" placeholder="Titre ou artiste…" autocomplete="off" enterkeyhint="send"><button class="btn">OK</button></form>
+         <form class="typed-row" id="tf"><input class="field" id="ta" placeholder="${answerHint()}" autocomplete="off" enterkeyhint="send"><button class="btn">OK</button></form>
          ${canSpeak && roundLocal.micWhy !== 'denied' ? '<button class="btn ghost" id="retryMic">🎤 Réessayer au micro</button>' : ''}
          <div class="timer-line"><i id="tl"></i></div>${hintList(r)}`
       : `<div class="mic-big ${roundLocal.micReady ? 'live' : ''}" id="micBig" style="--c:${m.color}">🎤</div>
@@ -536,7 +549,7 @@ function renderQcm(m, r) {
   const mine = roundLocal.pick;
   setView(
     'qcm' + r.id + (mine ?? ''),
-    `<p class="sub">Chanson ${r.number} / ${r.total} · ${mine == null ? 'Le premier qui trouve gagne !' : 'Réponse envoyée…'}</p>
+    `<p class="sub">Chanson ${r.number} / ${r.total} · ${mine != null ? 'Réponse envoyée, attends les autres…' : S.settings.rules.qcmScoring === 'first' ? 'Le premier qui trouve gagne !' : 'Une seule réponse : choisis bien !'}</p>
      <div class="qcm ${mine == null ? '' : 'done'}" id="qcm">
        ${(r.choices || [])
          .map((c, i) => `<button data-i="${i}" class="${mine === i ? 'mine' : ''}"><span class="letter" style="background:${LETTER_COLORS[i]}">${LETTERS[i]}</span>${esc(c)}</button>`)
@@ -568,7 +581,7 @@ function renderTyped(m, r) {
   if (m.found) {
     return setView('found' + r.id, `<div class="result-icon">✅</div><div class="big">Trouvé !</div><div class="result-pts">+${roundLocal.points || ''}</div><p class="sub">Attends les autres…</p>`);
   }
-  const placeholder = { any: 'Titre ou artiste…', title: 'Titre de la chanson…', artist: 'Nom de l’artiste…' }[curManche().target];
+  const placeholder = answerHint();
   const fresh = setView(
     'typed' + r.id,
     `<p class="sub">Chanson ${r.number} / ${r.total}</p>
