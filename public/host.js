@@ -101,6 +101,14 @@ socket.on('connect', () => {
     if (info.error) return;
     // Cet écran se souvient des règles choisies et des chansons déjà passées, d'une soirée à l'autre
     const rules = load('bt:rules');
+    // Nouveau barème « escalier » : il remplace une fois les anciens barèmes où tout le monde répond
+    if (!load('bt:ladder')) {
+      save('bt:ladder', 1);
+      if (rules && ['same', 'podium', 'speed'].includes(rules.qcmScoring)) {
+        rules.qcmScoring = 'ladder';
+        save('bt:rules', rules);
+      }
+    }
     if (rules) socket.emit('host:rules', rules);
     const played = load('bt:played');
     if (Array.isArray(played)) socket.emit('host:played', played);
@@ -296,6 +304,7 @@ const pts = (v) => `<b>${v} pt${Math.abs(v) > 1 ? 's' : ''}</b>`;
 function scoreText(prefix, R, flat) {
   const k = R[`${prefix}Scoring`];
   const P = (x) => R[`${prefix}${x}`];
+  if (k === 'ladder') return '<b>Tous ceux qui trouvent</b> marquent : le plus rapide autant de points qu’il y a de joueurs, puis en escalier jusqu’à 1 point';
   if (k === 'podium') return `Tous ceux qui trouvent marquent : 1er ${pts(P('Pts1'))}, 2e ${pts(P('Pts2'))}, 3e ${pts(P('Pts3'))}, les suivants ${pts(P('PtsOther'))}`;
   if (k === 'speed') return `${prefix === 'buzzer' ? 'Plus il buzze vite, plus il marque' : 'Tous ceux qui trouvent marquent, et plus on est rapide, plus on marque'} : de ${pts(P('SpeedMax'))} à ${pts(Math.min(P('SpeedMax'), P('SpeedMin')))}`;
   if (prefix === 'buzzer') return `Bonne réponse : ${flat}`;
@@ -309,7 +318,7 @@ function rulesText(m, R) {
     buzzer: () => `Le premier qui buzze coupe la musique et dit sa réponse dans son téléphone (${R.answerTime} s). Il faut trouver <b>${t}</b>.<br>
       ${scoreText('buzzer', R, flat(R.buzzerBeforeHint, R.buzzerAfterHint))}${hint}.<br>
       Erreur : ${R.wrongPenalty ? `<b>−${R.wrongPenalty}</b>, ` : ''}la musique reprend${R.lockAfterWrong ? ' et il ne peut plus buzzer sur cette chanson' : ''}.`,
-    qcm: () => `${m.choices} propositions sur les téléphones (${R.qcmTime} s max), une seule réponse chacun. Il faut trouver <b>${t}</b>.<br>
+    qcm: () => `${m.choices} propositions sur les téléphones (${R.qcmTime} s max), une seule réponse chacun${R.qcmWait ? `, après <b>${R.qcmWait} s d’écoute</b>` : ''}. Il faut trouver <b>${t}</b>.<br>
       ${scoreText('qcm', R, pts(R.qcmCorrect))}.${R.qcmWrongPenalty ? ` Erreur : <b>−${R.qcmWrongPenalty}</b>.` : ''}`,
     ecrit: () => `Chacun tape sa réponse sur son téléphone, ${R.typedMaxTries ? `${R.typedMaxTries} essai${R.typedMaxTries > 1 ? 's' : ''} max` : 'autant d’essais qu’il veut'}. Il faut trouver <b>${t}</b>.<br>
       ${scoreText('typed', R, flat(R.typedBeforeHint, R.typedAfterHint))}${hint}.`,
@@ -499,6 +508,7 @@ const SCORING = {
   speed: ['⚡ Vitesse', 'Plus on trouve vite, plus on marque'],
 };
 // Réglages de points à montrer selon le barème
+const QCM_SCORING = { ladder: ['🪜 Escalier', 'Tous ceux qui trouvent marquent : le 1er autant de points qu’il y a de joueurs, puis de moins en moins, jusqu’à 1 point'], ...SCORING };
 const scoringRows = (p, first, rest) => [
   [`${p}Scoring`, 'Qui marque des points ?', SCORING],
   ...first.map((x) => [...x, (R) => ['first', 'same'].includes(R[`${p}Scoring`])]),
@@ -518,7 +528,8 @@ const RULE_GROUPS = [
   ['🔢 QCM', 'qcm', scoringRows('qcm', [['qcmCorrect', 'Points si bonne réponse', null]], [
     ['qcmWrongPenalty', 'Points perdus si erreur'],
     ['qcmTime', 'Temps pour répondre (s)'],
-  ])],
+    ['qcmWait', 'Écoute avant de répondre (s)'],
+  ]).map((x) => (x[0] === 'qcmScoring' ? [x[0], x[1], QCM_SCORING] : x))],
   ['⌨️ Écrit', 'ecrit', scoringRows('typed', [['typedBeforeHint', 'Points avant l’indice', null], ['typedAfterHint', 'Points après l’indice', null]], [['typedMaxTries', 'Essais max (0 = illimité)']])],
   ['⏱️ Temps & indice', '', [
     ['hintEnabled', 'Indice (propositions)'],
@@ -647,6 +658,8 @@ function renderGame(prev) {
     } else if (s.mode === 'ecrit') {
       const n = S.players.filter((p) => p.found).length;
       status = `Tapez votre réponse !<small>${n} / ${cp.length} ont trouvé${R.typedScoring === 'first' ? ' · seul le premier marque' : ['podium', 'speed'].includes(R.typedScoring) ? ' · les plus rapides marquent plus' : r.hintShown ? ` · indice affiché : ${pt(R.typedAfterHint)}` : ''}</small>`;
+    } else if (!r.open) {
+      status = 'Écoutez et lisez bien…<small>🔒 Réponses bloquées pour l’instant</small>';
     } else if (R.qcmScoring !== 'first') {
       const n = cp.filter((p) => p.answered).length;
       status = `Choisissez votre réponse !<small>${n} / ${cp.length} ont répondu${R.qcmScoring === 'same' ? '' : ' · les plus rapides marquent plus'}</small>`;
@@ -678,7 +691,7 @@ function renderGame(prev) {
                 .map(([id]) => `<span class="avatar" style="--c:${player(id).color}">${face(player(id))}</span>`)
                 .join('');
             }
-            return `<div class="choice ${cls}" style="animation-delay:${i * 0.07}s"><span class="letter" style="background:${LETTER_COLORS[i]}">${LETTERS[i]}</span>${esc(c)}<span class="who">${who}</span></div>`;
+            return `<div class="choice ${cls}" style="animation-delay:${i * 0.07}s"><span class="letter" style="background:${LETTER_COLORS[i]}">${LETTERS[i]}</span>${choiceText(c)}<span class="who">${who}</span></div>`;
           })
           .join('');
     }
@@ -701,7 +714,7 @@ function renderGame(prev) {
         ${r.reveal.year ? `<div class="r-meta">${r.reveal.year}${r.reveal.peak ? ` · ${r.reveal.peak === 1 ? 'N°1' : `n°${r.reveal.peak}`} en France` : ''}</div>` : ''}
         ${
           res.length
-            ? `<div class="r-results">${res
+            ? `<div class="r-results">${(s.mode === 'qcm' && res.length > 3 ? res.slice(0, 3) : res)
                 .map(
                   (x, i) => `<span class="r-chip" style="animation-delay:${0.3 + i * 0.1}s"><span class="avatar" style="--c:${player(x.playerId).color}">${face(player(x.playerId))}</span>${esc(player(x.playerId).name)} <em>+${x.points}</em>${i === 0 ? ' ⚡' : ''}${x.time != null ? ` <small>${(x.time / 1000).toFixed(1).replace('.', ',')} s</small>` : ''}</span>`
                 )
@@ -719,6 +732,12 @@ function renderGame(prev) {
   renderScores(prev);
   renderKeys();
   if (newRound) $('revealCover').dataset.round = '';
+}
+
+// « Titre — Artiste » sur deux lignes
+function choiceText(c) {
+  const i = c.lastIndexOf(' — ');
+  return i < 0 ? `<span class="ct">${esc(c)}</span>` : `<span class="ct">${esc(c.slice(0, i))}<small>${esc(c.slice(i + 3))}</small></span>`;
 }
 
 function penChips(list) {
@@ -852,7 +871,15 @@ function onFx(e) {
     case 'answered':
       SFX.tick();
       break;
+    case 'open':
+      SFX.go();
+      break;
     case 'correct':
+      // Plusieurs bonnes réponses au QCM : le classement de rapidité, sinon le gagnant en grand
+      if (S.manche && S.manche.mode === 'qcm' && S.settings.rules.qcmScoring !== 'first') {
+        setTimeout(() => (S.round && S.round.reveal && S.round.reveal.results.length > 1 ? showRanks() : (SFX.correct(), showHero())), 50);
+        break;
+      }
       SFX.correct();
       setTimeout(showHero, 50);
       break;
@@ -891,7 +918,45 @@ function showHero() {
     heroTimer = setTimeout(() => h.classList.add('hidden'), 500);
   }, 4200);
 }
+// Tous ceux qui ont trouvé, du moins rapide au plus rapide, qui arrive en dernier avec sa couronne
+let rankTimers = [];
+function showRanks() {
+  const r = S.round;
+  const res = r.reveal.results;
+  const n = res.length;
+  const gap = Math.min(450, 2600 / n);
+  const slowest = Math.max(...res.map((x) => x.time), 1);
+  const sec = (t) => (t / 1000).toFixed(1).replace('.', ',');
+  const box = $('rankShow');
+  box.style.setProperty('--c', player(res[0].playerId).color);
+  $('rankHead').innerHTML = `${r.reveal.cover ? `<img src="${esc(r.reveal.cover)}" alt="">` : ''}<div><b>${esc(r.reveal.title)}</b><span>${esc(r.reveal.artist)}</span></div>`;
+  $('rankTitle').textContent = `${n} bonnes réponses !`;
+  const list = $('rankList');
+  list.style.setProperty('--rows', n > 14 ? Math.ceil(n / 3) : n > 7 ? Math.ceil(n / 2) : n);
+  list.classList.toggle('dense', n > 7);
+  list.innerHTML = res
+    .map((x, i) => {
+      const p = player(x.playerId);
+      return `<div class="rk ${i === 0 ? 'first' : ''}" style="--c:${p.color};--d:${((n - 1 - i) * gap) / 1000}s;--w:${100 - 65 * (x.time / slowest)}%">
+        <span class="rk-n">${['🥇', '🥈', '🥉'][i] || i + 1}</span><span class="avatar" style="--c:${p.color}">${face(p)}</span>
+        <span class="rk-name">${esc(p.name)}<i></i></span><span class="rk-time">${sec(x.time)} s</span><em>+${x.points}</em></div>`;
+    })
+    .join('');
+  box.classList.remove('hidden', 'out');
+  rankTimers.forEach(clearTimeout);
+  rankTimers = res.map((_, i) => setTimeout(() => SFX.step(i, n), i * gap));
+  rankTimers.push(
+    setTimeout(() => {
+      SFX.correct();
+      confetti(260);
+    }, (n - 1) * gap + 250),
+    setTimeout(() => box.classList.add('out'), n * gap + 4200),
+    setTimeout(() => box.classList.add('hidden'), n * gap + 4700)
+  );
+}
 function hideHero() {
+  rankTimers.forEach(clearTimeout);
+  $('rankShow').classList.add('hidden');
   clearTimeout(heroTimer);
   $('winnerHero').classList.add('hidden');
 }
@@ -962,10 +1027,12 @@ function frame() {
 
   // Minuteur
   const elapsed = Math.min(r.duration, r.elapsed + (r.running && S.phase === 'playing' ? dt : 0));
-  const remain = Math.max(0, Math.ceil((r.duration - elapsed) / 1000));
-  $('timerText').textContent = remain;
+  const wait = r.wait || 0;
+  const locked = r.open === false && S.phase === 'playing';
+  const remain = Math.max(0, Math.ceil(((locked ? wait : r.duration) - elapsed) / 1000));
+  $('timerText').textContent = ['loading', 'countdown'].includes(S.phase) ? Math.ceil((r.duration - wait) / 1000) : locked ? `🔒 ${remain}` : remain;
   const bar = $('timerBar');
-  bar.style.strokeDashoffset = String(289 * (elapsed / r.duration));
+  bar.style.strokeDashoffset = String(289 * (locked ? 1 - elapsed / wait : Math.max(0, elapsed - wait) / (r.duration - wait)));
   bar.classList.toggle('late', r.duration - elapsed < 8000);
 
   // Compte à rebours
@@ -977,7 +1044,7 @@ function frame() {
       SFX.tick();
     }
   } else if (lastCount !== null) {
-    if (S.phase === 'playing') SFX.go();
+    if (S.phase === 'playing' && r.open !== false) SFX.go();
     lastCount = null;
   }
 

@@ -66,6 +66,12 @@ h1 { font-family: var(--display); font-weight: 900; margin: 0; line-height: 1; }
 .qcm.done button.mine { opacity: 1; border-color: #fff; }
 .qcm button.good { opacity: 1; border-color: var(--green); background: rgba(46,229,157,0.2); }
 
+.ct { min-width: 0; overflow-wrap: anywhere; line-height: 1.2; }
+.ct small { display: block; margin-top: 2px; font-size: 0.8em; font-weight: 600; color: var(--muted); }
+.qcm.wait button { pointer-events: none; opacity: 0.75; border-style: dashed; }
+.qcm.wait .letter { filter: grayscale(1); }
+.wait-line { padding: 8px 18px; border-radius: 999px; background: var(--panel-2); font-weight: 800; color: var(--amber); }
+
 /* Résultats */
 .result-icon { font-size: 90px; animation: pop 0.5s; }
 .result-pts { font-family: var(--display); font-weight: 900; font-size: 44px; color: var(--lime); }

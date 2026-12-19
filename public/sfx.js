@@ -31,6 +31,7 @@ const SFX = (() => {
     found() { tone(988, 0, 0.12, 'triangle', 0.6); tone(1319, 0.08, 0.25, 'triangle', 0.6); },
     tick() { tone(660, 0, 0.08, 'square', 0.25); },
     go() { tone(1320, 0, 0.3, 'square', 0.35); },
+    step(i, n) { tone(330 * Math.pow(2, (i + 1) / Math.max(4, n)), 0, 0.16, 'triangle', 0.6); },
     hint() { tone(400, 0, 0.4, 'sine', 0.5, 1200); },
     nobody() { tone(392, 0, 0.25, 'triangle', 0.5); tone(311, 0.22, 0.45, 'triangle', 0.5); },
     fanfare() { [523, 523, 523, 659, 784, 659, 784, 1047].forEach((f, i) => tone(f, i * 0.13, 0.3, 'triangle', 0.6)); },

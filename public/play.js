@@ -216,10 +216,10 @@ function addPhrase(list, alts) {
 }
 
 let listener = null;
-function createListener({ onStart, onText, onSubmit, onFail, maxMs = 14000, silenceMs = 1400 }) {
+function createListener({ onStart, onText, onSubmit, onFail, maxMs = 14000, silenceMs = 1700 }) {
   if (!canSpeak) return null;
   // prev : phrases des écoutes précédentes (le micro se relance) ; finals : prev + écoute en cours
-  const L = { prev: [], finals: [], interim: '', stopped: false, started: false, restarts: 0, rec: null, silenceT: null, hardT: null };
+  const L = { prev: [], finals: [], interim: '', guesses: [], errors: 0, stopped: false, started: false, restarts: 0, rec: null, silenceT: null, hardT: null };
   const until = Date.now() + maxMs;
   const rawText = () => {
     const list = L.finals.slice();
@@ -294,16 +294,22 @@ function createListener({ onStart, onText, onSubmit, onFail, maxMs = 14000, sile
       // un même morceau renvoyé deux fois n'est donc compté qu'une fois
       const finals = L.prev.slice();
       let interim = '';
+      L.guesses = [];
       for (let i = 0; i < e.results.length; i++) {
         const res = e.results[i];
         if (res.isFinal) {
           const alts = Array.from(res).map((a) => a.transcript.trim()).filter(Boolean);
           if (alts.length) addPhrase(finals, alts);
-        } else interim += ' ' + res[0].transcript;
+        } else {
+          interim += ' ' + res[0].transcript;
+          for (const a of res) L.guesses.push(a.transcript.trim());
+        }
       }
       L.finals = finals;
       L.interim = interim.replace(/\s+/g, ' ').trim();
-      onText(text());
+      // Toutes les variantes comprises, pas seulement la première : la bonne est parfois la 2e ou la 3e
+      const last = L.finals[L.finals.length - 1] || [];
+      onText(text(), [...new Set([text(), rawText(), ...L.guesses, ...last])].filter(Boolean).slice(0, 12));
       armSilence();
     };
     rec.onerror = (e) => {
@@ -311,6 +317,7 @@ function createListener({ onStart, onText, onSubmit, onFail, maxMs = 14000, sile
         if (micState === 'ok') setMic('');
         fail('denied');
       } else if (e.error === 'audio-capture') fail('nomic');
+      else if (e.error === 'network' && ++L.errors >= 2 && !meaningful(text())) fail('network');
     };
     rec.onend = () => {
       if (L.stopped || L.rec !== rec) return;
@@ -519,6 +526,12 @@ function renderIntermission() {
   );
 }
 
+// « Titre — Artiste » sur deux lignes
+function choiceText(c) {
+  const i = c.lastIndexOf(' — ');
+  return i < 0 ? `<span class="ct">${esc(c)}</span>` : `<span class="ct">${esc(c.slice(0, i))}<small>${esc(c.slice(i + 3))}</small></span>`;
+}
+
 function hintList(r) {
   if (!r.hintShown || !r.choices) return '';
   return `<div class="mini-choices"><div class="hint-label">💡 Indice</div>${r.choices.map((c, i) => `<div><b>${LETTERS[i]}</b>${esc(c)}</div>`).join('')}</div>`;
@@ -569,6 +582,7 @@ function onBuzz(e) {
     }
     roundLocal.granted = true;
     if (!roundLocal.listening) roundLocal.micFailed = true;
+    if (roundLocal.all) socket.emit('player:interim', roundLocal.all);
     if (roundLocal.pending) sendAnswer(roundLocal.pending);
     viewKey = '';
     render();
@@ -581,16 +595,19 @@ function startMic() {
     maxMs: answerMs - 800,
     onStart: () => {
       roundLocal.micReady = true;
+      // Petite vibration : le micro est vraiment ouvert (parler avant, c'est perdre le premier mot)
+      navigator.vibrate && navigator.vibrate(30);
       const st = $('micState');
       if (st) st.textContent = 'Parle maintenant !';
       const mb = $('micBig');
       if (mb) mb.classList.add('live');
     },
-    onText: (txt) => {
+    onText: (txt, all) => {
       roundLocal.heard = txt;
+      roundLocal.all = all;
       const h = $('heard');
       if (h) h.textContent = txt || '…';
-      if (roundLocal.granted) socket.emit('player:interim', txt);
+      if (roundLocal.granted) socket.emit('player:interim', all);
     },
     onSubmit: (alts) => {
       if (roundLocal.granted) sendAnswer(alts);
@@ -618,7 +635,7 @@ function sendAnswer(alts) {
 
 function renderSpeak(m, r) {
   const typed = roundLocal.micFailed || !roundLocal.listening;
-  const why = { nothing: 'Je n’ai rien entendu 🤔', denied: 'Micro refusé', nomic: 'Micro introuvable' }[roundLocal.micWhy] || '';
+  const why = { nothing: 'Je n’ai rien entendu 🤔', denied: 'Micro refusé', nomic: 'Micro introuvable', network: 'Pas assez de réseau pour le micro' }[roundLocal.micWhy] || '';
   setView(
     'speak' + r.id + typed,
     typed
@@ -629,6 +646,7 @@ function renderSpeak(m, r) {
          <div class="timer-line"><i id="tl"></i></div>${hintList(r)}`
       : `<div class="mic-big ${roundLocal.micReady ? 'live' : ''}" id="micBig" style="--c:${m.color}">🎤</div>
          <div class="big" id="micState">${roundLocal.micReady ? 'Parle maintenant !' : 'Un instant…'}</div>
+         <p class="sub">Téléphone près de la bouche, titre ou nom bien fort</p>
          <div class="heard" id="heard">${esc(roundLocal.heard || '…')}</div>
          <div class="timer-line"><i id="tl"></i></div>
          <div class="speak-actions">
@@ -677,22 +695,28 @@ function renderQcm(m, r) {
   }
   const mine = roundLocal.pick;
   setView(
-    'qcm' + r.id + (mine ?? ''),
-    `<p class="sub">Chanson ${r.number} / ${r.total} · ${mine != null ? 'Réponse envoyée, attends les autres…' : S.settings.rules.qcmScoring === 'first' ? 'Le premier qui trouve gagne !' : 'Une seule réponse : choisis bien !'}</p>
-     <div class="qcm ${mine == null ? '' : 'done'}" id="qcm">
+    'qcm' + r.id + (mine ?? '') + r.open,
+    `<p class="sub">Chanson ${r.number} / ${r.total} · ${!r.open ? 'Écoute et lis les propositions…' : mine != null ? 'Réponse envoyée, attends les autres…' : S.settings.rules.qcmScoring === 'first' ? 'Le premier qui trouve gagne !' : 'Une seule réponse : choisis bien !'}</p>
+     ${r.open ? '' : '<div class="wait-line">🔒 Réponses dans <b id="waitN"></b></div>'}
+     <div class="qcm ${!r.open ? 'wait' : mine == null ? '' : 'done'}" id="qcm">
        ${(r.choices || [])
-         .map((c, i) => `<button data-i="${i}" class="${mine === i ? 'mine' : ''}"><span class="letter" style="background:${LETTER_COLORS[i]}">${LETTERS[i]}</span>${esc(c)}</button>`)
+         .map((c, i) => `<button data-i="${i}" class="${mine === i ? 'mine' : ''}"><span class="letter" style="background:${LETTER_COLORS[i]}">${LETTERS[i]}</span>${choiceText(c)}</button>`)
          .join('')}
      </div>
      <div class="timer-line"><i id="tl"></i></div>`,
     () => {
       $('qcm').onclick = (e) => {
         const b = e.target.closest('button');
-        if (!b || roundLocal.pick != null) return;
+        if (!b || roundLocal.pick != null || !S.round || !S.round.open) return;
         const i = Number(b.dataset.i);
         roundLocal.pick = i;
         navigator.vibrate && navigator.vibrate(40);
         socket.emit('player:pick', i, (res) => {
+          if (res && res.early) {
+            roundLocal.pick = null;
+            viewKey = '';
+            render();
+          }
           if (res && res.correct === false) navigator.vibrate && navigator.vibrate([60, 60, 60]);
         });
         viewKey = '';
@@ -758,12 +782,14 @@ function renderReveal(m, r) {
   const rv = r.reveal;
   const mineRes = rv.results.find((x) => x.playerId === myId);
   const winner = rv.winner && rv.winner !== myId ? playerById(rv.winner) : null;
+  const rank = rv.results.indexOf(mineRes) + 1;
+  const n = rv.results.length;
   setView(
     'reveal' + r.id,
     `${
       mineRes
-        ? `<div class="result-icon">${rv.results[0] === mineRes ? '🏆' : '🎉'}</div><div class="big">${rv.results[0] === mineRes ? 'Le plus rapide !' : 'Bravo !'}</div><div class="result-pts">+${mineRes.points}</div>${mineRes.time != null ? `<p class="sub">en ${(mineRes.time / 1000).toFixed(1).replace('.', ',')} s</p>` : ''}`
-        : `<div class="result-icon">${winner ? '😅' : '🤷'}</div><div class="big">${winner ? `${esc(winner.name)} a trouvé` : 'Personne n’a trouvé'}</div>`
+        ? `<div class="result-icon">${rv.results[0] === mineRes ? '🏆' : '🎉'}</div><div class="big">${rv.results[0] === mineRes ? 'Le plus rapide !' : n > 1 ? `${rank}e sur ${n} bonnes réponses` : 'Bravo !'}</div><div class="result-pts">+${mineRes.points}</div>${mineRes.time != null ? `<p class="sub">en ${(mineRes.time / 1000).toFixed(1).replace('.', ',')} s</p>` : ''}`
+        : `<div class="result-icon">${winner ? '😅' : '🤷'}</div><div class="big">${n > 1 ? `${n} joueurs ont trouvé` : winner ? `${esc(winner.name)} a trouvé` : 'Personne n’a trouvé'}</div>`
     }
      <div class="track">${rv.cover ? `<img src="${esc(rv.cover)}" alt="">` : ''}<div><b>${esc(rv.title)}</b><span>${esc(rv.artist)}</span></div></div>`
   );
@@ -789,7 +815,13 @@ function tickLoop() {
   const dt = performance.now() - receivedAt;
   let frac;
   if (S.phase === 'answering') frac = Math.max(0, (r.answerRemaining - dt) / r.answerTime);
-  else frac = 1 - Math.min(1, (r.elapsed + (r.running ? dt : 0)) / r.duration);
+  else {
+    const el = r.elapsed + (r.running ? dt : 0);
+    const wait = r.wait || 0;
+    const n = document.getElementById('waitN');
+    if (n) n.textContent = `${Math.max(1, Math.ceil((wait - el) / 1000))} s`;
+    frac = r.open === false ? Math.min(1, el / wait) : 1 - Math.min(1, Math.max(0, el - wait) / (r.duration - wait));
+  }
   tl.style.width = `${frac * 100}%`;
 }
 requestAnimationFrame(tickLoop);
