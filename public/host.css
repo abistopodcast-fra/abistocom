@@ -340,7 +340,7 @@ body.shake #game { animation: shake 0.5s; }
 .three .scoreboard { background: rgba(16, 10, 30, 0.72); }
 .three .countdown { background: rgba(7, 4, 15, 0.4); }
 .three .stage, .three .scoreboard { transition: opacity 0.45s; }
-.three.cinema .stage, .three.cinema .scoreboard { opacity: 0; pointer-events: none; }
+.three.cinema .stage, .three.cinema .scoreboard { opacity: 0; pointer-events: none; transition: none; } /* tout de suite, sinon la bonne réponse se voit avant le disque */
 .three .reveal-info .r-title, .three .reveal-info .r-artist, .three .reveal-info .r-meta { display: none; }
 .three .buzz { background: radial-gradient(circle at 50% 45%, transparent 20%, rgba(7, 4, 15, 0.55) 80%); backdrop-filter: none; -webkit-backdrop-filter: none; animation: buzzFlash 0.5s; align-items: start; padding-top: 5vh; }
 @keyframes buzzFlash { from { background-color: var(--c); } to { background-color: transparent; } }
