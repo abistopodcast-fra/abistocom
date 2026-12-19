@@ -83,7 +83,10 @@ body[data-accent] .aurora i:nth-child(1) { background: var(--accent); transition
   display: inline-grid; place-items: center; border-radius: 50%;
   background: var(--c, var(--violet));
   box-shadow: 0 0 0 3px rgba(255,255,255,0.08), 0 8px 30px -8px var(--c, var(--violet));
+  overflow: hidden;
 }
+.avatar img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.face-inl { width: 1.3em; height: 1.3em; border-radius: 50%; object-fit: cover; vertical-align: -0.3em; }
 
 @keyframes pop { 0% { transform: scale(0.4); opacity: 0; } 70% { transform: scale(1.08); } 100% { transform: scale(1); opacity: 1; } }
 @keyframes shake {

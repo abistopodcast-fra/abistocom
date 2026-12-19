@@ -91,6 +91,7 @@ function join(name) {
     localStorage.setItem('bt:id', myId);
     localStorage.setItem('bt:token', r.token);
     localStorage.setItem('bt:name', name);
+    if (myPhoto) sendPhoto();
     keepAwake();
     viewKey = '';
     render();
@@ -123,6 +124,28 @@ function answerHint() {
   return { any: 'Titre ou artiste…', title: 'Titre de la chanson…', artist: 'Nom de l’artiste…' }[target];
 }
 const me = () => S && S.players.find((p) => p.id === myId);
+// Photo du joueur si il en a pris une, sinon son emoji
+const face = (p) => (p.photo ? `<img src="/photo/${encodeURIComponent(p.id)}/${p.photo}" alt="">` : p.avatar);
+
+// ---------------------------------------------------------------- Photo rigolote
+let myPhoto = localStorage.getItem('bt:photo') || '';
+function sendPhoto() {
+  if (joined) socket.emit('player:photo', myPhoto || null, () => {});
+}
+function takePhoto() {
+  PlayerPhoto.open({
+    current: !!myPhoto,
+    done: (data) => {
+      if (data === undefined) return;
+      myPhoto = data || '';
+      if (myPhoto) localStorage.setItem('bt:photo', myPhoto);
+      else localStorage.removeItem('bt:photo');
+      sendPhoto();
+      viewKey = '';
+      render();
+    },
+  });
+}
 const playerById = (id) => (S && S.players.find((p) => p.id === id)) || { name: '?', avatar: '❔', color: '#888' };
 
 // ---------------------------------------------------------------- Reconnaissance vocale
@@ -275,7 +298,7 @@ function render() {
   if (!joined || !m) return renderJoin();
 
   $('bar').classList.remove('hidden');
-  $('meAvatar').textContent = m.avatar;
+  $('meAvatar').innerHTML = face(m);
   $('meAvatar').style.setProperty('--c', m.color);
   $('meName').textContent = m.name;
   $('meScore').textContent = m.score;
@@ -311,6 +334,9 @@ function renderJoin() {
   setView(
     'join',
     `<h1 class="logo"><span class="grad-text">BLIND</span><br>TEST</h1>
+     <button class="photo-pick" id="photoBtn" type="button">${
+       myPhoto ? `<img src="${myPhoto}" alt="">` : '<span>📸</span><small>Ma photo rigolote</small>'
+     }</button>
      <p class="sub">Entre ton prénom pour rejoindre la partie</p>
      <form id="joinForm" style="display:contents">
        <input id="nameInput" class="field" maxlength="16" placeholder="Ton prénom" value="${esc(myName)}" autocomplete="off" enterkeyhint="go">
@@ -318,6 +344,7 @@ function renderJoin() {
      </form>
      ${canSpeak ? '' : `<p class="note warn">🎤 Le micro n’est pas disponible sur ce navigateur${window.isSecureContext ? '' : ' (il faut ouvrir le lien en https)'}. Tu pourras taper tes réponses à la place.</p>`}`,
     () => {
+      $('photoBtn').onclick = takePhoto;
       $('joinForm').onsubmit = (e) => {
         e.preventDefault();
         const n = $('nameInput').value.trim();
@@ -332,8 +359,8 @@ function renderLobby(m) {
   const ms = S.settings.manches;
   const needMic = ms.some((x) => x.mode === 'buzzer');
   setView(
-    'lobby' + JSON.stringify(ms.map((x) => [x.mode, x.rounds, x.source.label])) + micOk + m.avatar,
-    `<div class="me-big"><span class="avatar" style="--c:${m.color}">${m.avatar}</span></div>
+    'lobby' + JSON.stringify(ms.map((x) => [x.mode, x.rounds, x.source.label])) + micOk + m.avatar + m.photo,
+    `<button class="me-big photo-change" id="meBig" type="button"><span class="avatar" style="--c:${m.color}">${face(m)}</span><small>${m.photo ? '📸 Changer ma photo' : '📸 Prendre ma photo'}</small></button>
      <div class="big">Tu es dans la partie !</div>
      <p class="sub">En attente du lancement sur l’écran…</p>
      <div class="prog">${ms
@@ -350,6 +377,7 @@ function renderLobby(m) {
      }
      <button class="btn ghost" id="leave" style="margin-top:12px;font-size:13px;padding:10px 16px">Changer de prénom</button>`,
     () => {
+      $('meBig').onclick = takePhoto;
       const t = $('micTest');
       if (t)
         t.onclick = () => {
@@ -402,7 +430,7 @@ function renderBuzzer(m, r) {
     const b = playerById(r.buzzer);
     return setView(
       'other' + r.id + r.buzzer,
-      `<div class="me-big"><span class="avatar" style="--c:${b.color}">${b.avatar}</span></div><div class="big">${esc(b.name)} a buzzé !</div><p class="sub">Chut… on écoute sa réponse 🤫</p>`
+      `<div class="me-big"><span class="avatar" style="--c:${b.color}">${face(b)}</span></div><div class="big">${esc(b.name)} a buzzé !</div><p class="sub">Chut… on écoute sa réponse 🤫</p>`
     );
   }
   const locked = m.locked;

@@ -81,3 +81,25 @@ h1 { font-family: var(--display); font-weight: 900; margin: 0; line-height: 1; }
 .prog .chip { font-size: 13px; }
 
 .field.code { text-transform: uppercase; letter-spacing: 0.3em; }
+
+/* Photo rigolote */
+.photo-pick { width: 116px; height: 116px; border-radius: 50%; border: 3px dashed var(--line); background: var(--panel); display: grid; place-content: center; gap: 2px; padding: 0; overflow: hidden; color: var(--text); font-weight: 800; }
+.photo-pick span { font-size: 38px; }
+.photo-pick small { font-size: 11px; color: var(--muted); padding: 0 12px; }
+.photo-pick img { width: 116px; height: 116px; object-fit: cover; }
+.photo-change { background: none; border: 0; padding: 0; color: var(--muted); display: flex; flex-direction: column; align-items: center; gap: 8px; font-weight: 700; }
+.cam { position: fixed; inset: 0; z-index: 10; background: var(--bg); display: flex; flex-direction: column; align-items: center; justify-content: safe center; gap: 14px; overflow-y: auto; padding: calc(16px + env(safe-area-inset-top)) 16px calc(16px + env(safe-area-inset-bottom)); text-align: center; }
+.cam .sub.warn { color: var(--amber); }
+.cam-view { position: relative; width: min(84vw, 360px, 46vh); aspect-ratio: 1; border-radius: 28px; overflow: hidden; background: #000; flex: none; }
+.cam-view canvas { width: 100%; height: 100%; display: block; }
+.cam-view video { position: absolute; width: 2px; height: 2px; opacity: 0.01; pointer-events: none; }
+.cam-guide { position: absolute; left: 23%; top: 13%; width: 54%; height: 76%; border-radius: 50%; border: 3px dashed rgba(255,255,255,0.55); pointer-events: none; }
+.cam-count { position: absolute; inset: 0; display: grid; place-items: center; font-family: var(--display); font-weight: 900; font-size: 110px; color: #fff; text-shadow: 0 4px 30px rgba(0,0,0,0.6); animation: pop 0.4s; }
+.cam.flash .cam-view::after { content: ''; position: absolute; inset: 0; background: #fff; animation: flash 0.3s forwards; }
+@keyframes flash { to { opacity: 0; } }
+.cam-filters { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; max-width: 380px; }
+.cam-f { padding: 9px 13px; border-radius: 999px; border: 2px solid var(--line); background: var(--panel); color: var(--text); font-weight: 800; font-size: 14px; }
+.cam-f.on { border-color: var(--cyan); background: color-mix(in srgb, var(--cyan) 25%, transparent); }
+.cam-actions { display: flex; flex-direction: column; align-items: center; gap: 10px; width: 100%; }
+.cam-bottom { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; }
+.cam .btn.small { font-size: 13px; padding: 10px 16px; }

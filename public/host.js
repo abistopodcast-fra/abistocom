@@ -141,6 +141,10 @@ socket.on('state', (s) => {
 });
 socket.on('fx', onFx);
 
+// Photo du joueur si il en a pris une, sinon son emoji
+const photoUrl = (p) => `/photo/${encodeURIComponent(p.id)}/${p.photo}`;
+const face = (p) => (p.photo ? `<img src="${photoUrl(p)}" alt="">` : p.avatar);
+const faceInl = (p) => (p.photo ? `<img class="face-inl" src="${photoUrl(p)}" alt="">` : p.avatar);
 const player = (id) => (S && S.players.find((p) => p.id === id)) || { name: '?', avatar: '❔', color: '#888' };
 
 // ---------------------------------------------------------------- Audio
@@ -374,7 +378,7 @@ function renderLobby() {
         .map(
           (p) => `<div class="lp ${p.connected ? '' : 'off'}">
             <button class="kick" data-kick="${p.id}" title="Retirer">✕</button>
-            <div class="avatar" style="--c:${p.color}">${p.avatar}</div><span>${esc(p.name)}</span></div>`
+            <div class="avatar" style="--c:${p.color}">${face(p)}</div><span>${esc(p.name)}</span></div>`
         )
         .join('')
     : '<div class="empty">En attente des joueurs…</div>';
@@ -665,7 +669,7 @@ function renderGame(prev) {
               cls = i === r.reveal.correctChoice ? 'good' : 'bad';
               who = Object.entries(r.reveal.picks)
                 .filter(([, v]) => v === i)
-                .map(([id]) => `<span class="avatar" style="--c:${player(id).color}">${player(id).avatar}</span>`)
+                .map(([id]) => `<span class="avatar" style="--c:${player(id).color}">${face(player(id))}</span>`)
                 .join('');
             }
             return `<div class="choice ${cls}" style="animation-delay:${i * 0.07}s"><span class="letter" style="background:${LETTER_COLORS[i]}">${LETTERS[i]}</span>${esc(c)}<span class="who">${who}</span></div>`;
@@ -693,7 +697,7 @@ function renderGame(prev) {
           res.length
             ? `<div class="r-results">${res
                 .map(
-                  (x, i) => `<span class="r-chip" style="animation-delay:${0.3 + i * 0.1}s"><span class="avatar" style="--c:${player(x.playerId).color}">${player(x.playerId).avatar}</span>${esc(player(x.playerId).name)} <em>+${x.points}</em>${i === 0 ? ' ⚡' : ''}${x.time != null ? ` <small>${(x.time / 1000).toFixed(1).replace('.', ',')} s</small>` : ''}</span>`
+                  (x, i) => `<span class="r-chip" style="animation-delay:${0.3 + i * 0.1}s"><span class="avatar" style="--c:${player(x.playerId).color}">${face(player(x.playerId))}</span>${esc(player(x.playerId).name)} <em>+${x.points}</em>${i === 0 ? ' ⚡' : ''}${x.time != null ? ` <small>${(x.time / 1000).toFixed(1).replace('.', ',')} s</small>` : ''}</span>`
                 )
                 .join('')}</div>${r.reveal.heard ? `<div class="r-heard">« ${esc(r.reveal.heard)} »</div>` : ''}${penChips(r.reveal.penalties)}`
             : `<div class="r-none">Personne n’a trouvé… 0 point</div>${penChips(r.reveal.penalties)}`
@@ -713,7 +717,7 @@ function renderGame(prev) {
 
 function penChips(list) {
   if (!list || !list.length) return '';
-  return `<div class="r-results">${list.map((x) => `<span class="r-chip pen"><span class="avatar" style="--c:${player(x.playerId).color}">${player(x.playerId).avatar}</span>${esc(player(x.playerId).name)} <em>${x.points}</em></span>`).join('')}</div>`;
+  return `<div class="r-results">${list.map((x) => `<span class="r-chip pen"><span class="avatar" style="--c:${player(x.playerId).color}">${face(player(x.playerId))}</span>${esc(player(x.playerId).name)} <em>${x.points}</em></span>`).join('')}</div>`;
 }
 
 function renderScores(prev, box = $('scores')) {
@@ -730,7 +734,7 @@ function renderScores(prev, box = $('scores')) {
     }
     existing.delete(p.id);
     const tag = p.locked ? '🔇' : p.found ? '✅' : p.answered && S.phase === 'playing' ? '☑️' : '';
-    el.innerHTML = `<span class="rank">${i + 1}</span><span class="avatar" style="--c:${p.color}">${p.avatar}</span><span class="nm">${esc(p.name)}</span><span class="tag">${tag}</span><span class="pts">${p.score}</span>`;
+    el.innerHTML = `<span class="rank">${i + 1}</span><span class="avatar" style="--c:${p.color}">${face(p)}</span><span class="nm">${esc(p.name)}</span><span class="tag">${tag}</span><span class="pts">${p.score}</span>`;
     el.style.transform = `translateY(${i * 3.8}em)`;
     el.classList.toggle('locked', p.locked);
     el.classList.toggle('done', p.found || p.answered);
@@ -763,7 +767,7 @@ function renderBuzz() {
       ov.dataset.p = p.id + r.id;
       ov.style.setProperty('--c', p.color);
       $('buzzAvatar').style.setProperty('--c', p.color);
-      $('buzzAvatar').textContent = p.avatar;
+      $('buzzAvatar').innerHTML = face(p);
       $('buzzName').textContent = p.name;
       $('buzzHeard').textContent = '…';
     }
@@ -778,14 +782,14 @@ function renderFinal() {
     .slice(0, 3)
     .map(
       (p, i) => `<div class="pod p${i + 1}">
-        <div class="avatar" style="--c:${p.color}">${p.avatar}</div>
+        <div class="avatar" style="--c:${p.color}">${face(p)}</div>
         <div class="nm">${esc(p.name)}</div><div class="pts">${p.score} pts</div>
         <div class="block">${i + 1}</div></div>`
     )
     .join('');
   $('finalRest').innerHTML = sorted
     .slice(3)
-    .map((p, i) => `<span>${i + 4}. ${p.avatar} ${esc(p.name)} — ${p.score} pts</span>`)
+    .map((p, i) => `<span>${i + 4}. ${faceInl(p)} ${esc(p.name)} — ${p.score} pts</span>`)
     .join('');
 }
 // Corriger un score à la main (clic sur les points)
@@ -818,7 +822,7 @@ function onFx(e) {
     case 'wrong': {
       SFX.wrong();
       const p = player(e.playerId);
-      $('wrongText').innerHTML = `${p.avatar} ${esc(p.name)}${e.heard ? ` : « ${esc(e.heard)} »` : ' : pas de réponse'}${e.penalty ? ` <span style="color:var(--red)">−${e.penalty}</span>` : ''}`;
+      $('wrongText').innerHTML = `${faceInl(p)} ${esc(p.name)}${e.heard ? ` : « ${esc(e.heard)} »` : ' : pas de réponse'}${e.penalty ? ` <span style="color:var(--red)">−${e.penalty}</span>` : ''}`;
       const w = $('wrongOverlay');
       w.classList.remove('hidden');
       w.style.animation = 'none';
@@ -837,7 +841,7 @@ function onFx(e) {
       break;
     case 'found':
       SFX.found();
-      toast(`${player(e.playerId).avatar} ${esc(player(e.playerId).name)} a trouvé !`);
+      toast(`${faceInl(player(e.playerId))} ${esc(player(e.playerId).name)} a trouvé !`);
       break;
     case 'answered':
       SFX.tick();
@@ -868,7 +872,7 @@ function showHero() {
   const h = $('winnerHero');
   h.style.setProperty('--c', p.color);
   $('heroAvatar').style.setProperty('--c', p.color);
-  $('heroAvatar').textContent = p.avatar;
+  $('heroAvatar').innerHTML = face(p);
   $('heroName').textContent = p.name;
   $('heroPts').textContent = `+${best.points}`;
   $('heroTime').textContent = best.time != null ? `en ${(best.time / 1000).toFixed(1).replace('.', ',')} s` : '';
@@ -888,7 +892,7 @@ function hideHero() {
 
 function showOverride(p, heard) {
   if (!S.manche || S.manche.mode !== 'buzzer') return;
-  $('overrideText').innerHTML = `Refusé pour ${p.avatar} <b>${esc(p.name)}</b> ?`;
+  $('overrideText').innerHTML = `Refusé pour ${faceInl(p)} <b>${esc(p.name)}</b> ?`;
   $('override').classList.remove('hidden');
   clearTimeout(overrideTimer);
   overrideTimer = setTimeout(hideOverride, 9500);
