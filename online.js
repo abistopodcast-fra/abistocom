@@ -9,7 +9,7 @@ const express = require('express');
 const { Server } = require('socket.io');
 const QRCode = require('qrcode');
 const { Game } = require('./lib/game');
-const { bindHost, bindPlayer, sendAudio } = require('./lib/events');
+const { bindHost, bindPlayer, sendAudio, sendPhoto } = require('./lib/events');
 
 const PORT = Number(process.env.PORT || 10000);
 const BASE = (process.env.RENDER_EXTERNAL_URL || process.env.PUBLIC_URL || `http://localhost:${PORT}`).replace(/\/$/, '');
@@ -42,6 +42,14 @@ app.get('/audio/:roundId', (req, res) => {
   for (const r of rooms.values()) {
     const p = r.game.audioFor(req.params.roundId);
     if (p) return sendAudio(req, res, p);
+  }
+  res.status(404).end();
+});
+
+app.get('/photo/:id/:v', (req, res) => {
+  for (const r of rooms.values()) {
+    const b = r.game.photoOf(req.params.id, req.params.v);
+    if (b) return sendPhoto(res, b);
   }
   res.status(404).end();
 });
