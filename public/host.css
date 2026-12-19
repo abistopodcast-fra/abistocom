@@ -325,3 +325,28 @@ body.shake #game { animation: shake 0.5s; }
 .rk.first { font-size: 3.8vh; background: color-mix(in srgb, var(--c) 45%, rgba(7, 4, 15, 0.6)); border-color: #fff; box-shadow: 0 0 60px -10px var(--c); animation-name: rkFirst; animation-duration: 0.8s; }
 .dense .rk.first { font-size: 2.9vh; }
 @keyframes rkFirst { 0% { transform: scale(2.2) rotate(-6deg); opacity: 0; } 60% { transform: scale(0.96) rotate(1deg); opacity: 1; } 100% { transform: none; } }
+
+/* ---------- ANIMATIONS 3D (body.three pendant le jeu, body.cinema quand la scène prend tout l'écran) ---------- */
+#scene, #tags { display: none; position: fixed; inset: 0; width: 100%; height: 100%; z-index: 0; pointer-events: none; overflow: hidden; }
+.three #scene, .three #tags { display: block; }
+.three .aurora { display: none; }
+.tag { position: absolute; left: 0; top: 0; text-align: center; white-space: nowrap; }
+.tag.num { font: 900 250px var(--display); font-variant-numeric: tabular-nums; text-shadow: 0 0 80px var(--pink), 0 8px 30px #000a; }
+.tag.rank b { display: block; font: 700 42px/1.2 var(--display); text-shadow: 0 3px 14px #000, 0 0 4px #000; overflow: hidden; text-overflow: ellipsis; }
+.tag.rank small { display: block; font: 800 34px/1.15 var(--body); text-shadow: 0 3px 14px #000, 0 0 4px #000; }
+.tag.pts { font: 900 62px var(--display); text-shadow: 0 3px 16px #000c, 0 0 5px #0008; }
+.three #discWrap > * { visibility: hidden; }
+.three .glass, .three .countdown { backdrop-filter: none; -webkit-backdrop-filter: none; }
+.three .scoreboard { background: rgba(16, 10, 30, 0.72); }
+.three .countdown { background: rgba(7, 4, 15, 0.4); }
+.three .stage, .three .scoreboard { transition: opacity 0.45s; }
+.three.cinema .stage, .three.cinema .scoreboard { opacity: 0; pointer-events: none; }
+.three .reveal-info .r-title, .three .reveal-info .r-artist, .three .reveal-info .r-meta { display: none; }
+.three .buzz { background: radial-gradient(circle at 50% 45%, transparent 20%, rgba(7, 4, 15, 0.55) 80%); backdrop-filter: none; -webkit-backdrop-filter: none; animation: buzzFlash 0.5s; align-items: start; padding-top: 5vh; }
+@keyframes buzzFlash { from { background-color: var(--c); } to { background-color: transparent; } }
+.three .buzz-avatar { width: 24vh; height: 24vh; font-size: 13vh; animation: buzzUp 0.7s 0.15s cubic-bezier(.2,1.5,.4,1) backwards; box-shadow: 0 0 0 0.8vh rgba(255,255,255,0.2), 0 0 8vh var(--c); }
+@keyframes buzzUp { from { transform: translateY(38vh) scale(0.1); opacity: 0; } to { transform: none; opacity: 1; } }
+.three .buzz-name { font-size: min(5vw, 9vh); text-shadow: 0 0 5vh var(--c), 0 4px 18px #000a; animation: fadeUp 0.5s 0.4s backwards; }
+.three .buzz-sub, .three .heard, .three .buzz-keys { text-shadow: 0 2px 12px #000; }
+.three #podium { visibility: hidden; flex: 1; min-height: 0; height: auto; }
+.three .final-title { text-shadow: none; }

@@ -5,7 +5,16 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 
 const load = (k) => { try { return JSON.parse(localStorage.getItem(k)); } catch (e) { return null; } };
 const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
+// Réglages propres à cet écran : ils ne passent pas par le serveur
+const SCREEN = { anim: 'auto', gesture: 'rude', ...load('bt:screen') };
 function setRule(k, v) {
+  if (k in SCREEN) {
+    SCREEN[k] = v;
+    save('bt:screen', SCREEN);
+    if (k === 'anim') start3D();
+    renderRules();
+    return;
+  }
   save('bt:rules', { ...load('bt:rules'), [k]: v });
   socket.emit('host:rules', { [k]: v });
 }
@@ -365,6 +374,7 @@ function render(prev) {
     renderGame(prev);
   }
   $('countdown').classList.toggle('hidden', phase !== 'countdown');
+  render3D(prev);
   renderBuzz();
   if (phase !== 'playing') hideOverride();
   if (phase !== 'reveal') hideHero();
@@ -623,10 +633,14 @@ const RULE_GROUPS = [
     ['tricky', 'Commencer par un passage difficile'],
   ]],
 ];
+RULE_GROUPS.push(['🎬 Animations (cet écran)', '', [
+  ['anim', 'Animations 3D', { auto: ['Auto', 'Les plus belles, allégées toutes seules si l’écran rame'], light: ['Légères', 'Pour une télé ou un ordinateur lent'], off: ['Sans 3D', 'Les anciennes animations, à plat'] }],
+  ['gesture', 'Le gagnant fait…', { rude: ['🖕 Des fucks', 'Le premier nargue tout le monde, des deux mains'], wave: ['👋 Coucou', 'Le premier fait coucou, comme les autres'] }],
+]]);
 let rulesMode = ''; // jeu mis en avant dans la fenêtre
 
 function renderRules() {
-  const R = S.settings.rules;
+  const R = { ...S.settings.rules, ...SCREEN };
   const focused = document.activeElement && document.activeElement.dataset.rule;
   $('rulesGrid').innerHTML = RULE_GROUPS.map(
     ([title, mode, items]) => `<div class="rgroup ${mode && mode === rulesMode ? 'focus' : ''}"><h4>${title}</h4>${items
@@ -668,6 +682,9 @@ $('rulesModal').onclick = (e) => {
 };
 $('rulesReset').onclick = () => {
   localStorage.removeItem('bt:rules');
+  localStorage.removeItem('bt:screen');
+  Object.assign(SCREEN, { anim: 'auto', gesture: 'rude' });
+  start3D();
   socket.emit('host:resetRules');
 };
 $('rulesGrid').onclick = (e) => {
@@ -717,7 +734,7 @@ function renderGame(prev) {
   $('disc').classList.toggle('hidden', isReveal);
   const cover = $('revealCover');
   if (isReveal) {
-    if (cover.dataset.round !== r.id) {
+    if (!s3 && cover.dataset.round !== r.id) {
       cover.src = r.reveal.cover || '';
       cover.dataset.round = r.id;
     }
@@ -891,9 +908,10 @@ function renderFinal() {
         <div class="block">${i + 1}</div></div>`
     )
     .join('');
+  const shown = s3 ? 12 : 3;
   $('finalRest').innerHTML = sorted
-    .slice(3)
-    .map((p, i) => `<span>${i + 4}. ${faceInl(p)} ${esc(p.name)} — ${p.score} pts</span>`)
+    .slice(shown)
+    .map((p, i) => `<span>${i + 1 + shown}. ${faceInl(p)} ${esc(p.name)} — ${p.score} pts</span>`)
     .join('');
 }
 // Corriger un score à la main (clic sur les points)
@@ -936,6 +954,7 @@ function onFx(e) {
       w._t = setTimeout(() => w.classList.add('hidden'), 1800);
       document.body.classList.add('shake');
       setTimeout(() => document.body.classList.remove('shake'), 600);
+      if (s3) s3.kick();
       showOverride(p, e.heard);
       break;
     }
@@ -954,6 +973,10 @@ function onFx(e) {
       SFX.go();
       break;
     case 'correct':
+      if (s3) {
+        SFX.correct(); // la suite est dans reveal3D
+        break;
+      }
       // Plusieurs bonnes réponses au QCM : le classement de rapidité, sinon le gagnant en grand
       if (S.manche && S.manche.mode === 'qcm' && S.settings.rules.qcmScoring !== 'first') {
         setTimeout(() => (S.round && S.round.reveal && S.round.reveal.results.length > 1 ? showRanks() : (SFX.correct(), showHero())), 50);
@@ -966,6 +989,7 @@ function onFx(e) {
       SFX.nobody();
       break;
     case 'final':
+      if (s3) break;
       setTimeout(() => {
         SFX.fanfare();
         confetti(400);
@@ -1136,7 +1160,17 @@ function frame() {
     nb.style.width = r.phaseRemaining == null ? '100%' : `${100 - Math.max(0, (r.phaseRemaining - dt) / (S.settings.rules.revealTime * 10))}%`;
   }
 
-  drawViz();
+  if (!s3) return drawViz();
+  if (!document.body.classList.contains('three')) return;
+  if (analyser) analyser.getByteFrequencyData(freqData);
+  s3.tick(performance.now(), {
+    text: ['loading', 'countdown', 'playing'].includes(S.phase) ? $('timerText').textContent : '',
+    gone: locked ? elapsed / wait : Math.max(0, elapsed - wait) / (r.duration - wait),
+    hint: r.hintAt ? (r.hintAt - wait) / (r.duration - wait) : 0,
+    late: S.phase === 'playing' && !locked && r.duration - elapsed < 8000,
+    locked,
+    playing: S.phase === 'playing' && r.running,
+  }, analyser ? freqData : null);
 }
 
 function drawViz() {
@@ -1171,6 +1205,109 @@ function drawViz() {
   }
 }
 requestAnimationFrame(frame);
+
+// ---------------------------------------------------------------- Animations 3D (scene3d.js)
+let s3 = null; // null : pas de 3D, on garde les animations à plat
+let show3 = ''; // moment déjà lancé, pour ne pas le relancer à chaque état reçu
+let timers3 = [];
+let drop3 = null; // libère la carte graphique avant de recommencer
+const later3 = (s, fn) => timers3.push(setTimeout(fn, s * 1000));
+function stop3D() {
+  timers3.forEach(clearTimeout);
+  timers3 = [];
+}
+function start3D() {
+  stop3D();
+  s3 = null;
+  show3 = '';
+  document.body.classList.remove('three', 'cinema');
+  // Nouvelle toile à chaque fois : une toile ne peut servir qu'une fois
+  const old = $('scene');
+  const cv = old.cloneNode();
+  old.replaceWith(cv);
+  if (drop3) drop3();
+  $('tags').innerHTML = '';
+  if (SCREEN.anim === 'off' || !window.Scene3D) return S && render(S);
+  let mine = null;
+  try {
+    mine = Scene3D.create(cv, $('tags'), {
+      level: SCREEN.anim === 'light' ? 0 : 2,
+      calm: matchMedia('(prefers-reduced-motion: reduce)').matches,
+      onOff: () => mine === s3 && setTimeout(no3D),
+    });
+  } catch (e) {
+    console.warn('3D indisponible :', e.message);
+  }
+  s3 = mine;
+  drop3 = mine && mine.free;
+  if (S) render(S);
+}
+// L'écran est trop lent ou la 3D a planté : retour aux animations à plat, sans couper la partie
+function no3D() {
+  stop3D();
+  s3 = null;
+  show3 = '';
+  document.body.classList.remove('three', 'cinema');
+  if (S) render(S);
+  if (S && S.phase === 'final') renderFinal();
+}
+const for3D = (p) => ({ ...p, photoUrl: p.photo ? photoUrl(p) : '' });
+
+function render3D() {
+  if (!s3) return;
+  const phase = S.phase;
+  const r = S.round;
+  const on = phase === 'final' || (r && ['loading', 'countdown', 'playing', 'answering', 'reveal'].includes(phase));
+  document.body.classList.toggle('three', !!on);
+  s3.players(S.players.map(for3D));
+  const key = !on ? '' : phase === 'final' ? 'final' : phase === 'answering' ? `buzz ${r.id} ${r.buzzer}` : phase === 'reveal' ? `reveal ${r.id}` : 'listen';
+  if (key === show3) return;
+  show3 = key;
+  stop3D();
+  document.body.classList.toggle('cinema', phase === 'answering' || phase === 'reveal');
+  if (key === 'listen') s3.listen($('discWrap'));
+  else if (phase === 'answering') s3.buzz(for3D(player(r.buzzer)));
+  else if (phase === 'reveal') reveal3D(r.reveal);
+  else if (phase === 'final') final3D();
+}
+
+// La réponse sur le disque, puis l'escalier de ceux qui ont trouvé, puis les détails jusqu'à la chanson suivante
+function reveal3D(v) {
+  const res = v.results;
+  const total = S.settings.rules.autoNext ? S.settings.rules.revealTime : 14;
+  const first = Math.min(3.7, total * 0.4);
+  const room = total - first - Math.min(2.6, total * 0.18);
+  s3.answer({
+    title: v.title,
+    artist: v.artist,
+    meta: [v.year, v.peak && (v.peak === 1 ? 'N°1' : `n°${v.peak} en France`)].filter(Boolean).join(' · '),
+    cover: v.cover,
+    text: !res.length ? 'Personne n’a trouvé' : `${res.length > 1 ? 'Le plus rapide :' : 'Bonne réponse de'} ${player(res[0].playerId).name}`,
+    party: res.length > 0,
+  });
+  const details = () => {
+    document.body.classList.remove('cinema');
+    s3.aside($('discWrap'));
+  };
+  if (!res.length || room < 3) return later3(first, details);
+  later3(first, () => {
+    const list = res.map((x) => ({ player: for3D(player(x.playerId)), points: `+${x.points}`, sub: x.time != null ? `${(x.time / 1000).toFixed(1).replace('.', ',')} s` : '' }));
+    const { lands, end } = s3.stairs(list, { seconds: room, gesture: SCREEN.gesture === 'rude' });
+    sounds3D(lands);
+    later3(Math.min(end, room), details);
+  });
+}
+function sounds3D(lands) {
+  lands.forEach((at, i) => later3(at, () => (i ? SFX.step(lands.length - 1 - i, lands.length) : SFX.correct())));
+}
+// Fin de partie : tous les joueurs sur l'escalier
+function final3D() {
+  const sorted = [...S.players].sort((a, b) => b.score - a.score);
+  if (!sorted.length) return;
+  const { lands } = s3.stairs(sorted.map((p) => ({ player: for3D(p), points: String(p.score), sub: '' })), { final: true, gesture: SCREEN.gesture === 'rude' });
+  sounds3D([lands[0], ...lands.slice(1)]);
+  later3(lands[0] + 0.3, () => SFX.fanfare());
+}
 
 // ---------------------------------------------------------------- Confettis
 const cf = $('confetti');
@@ -1215,3 +1352,5 @@ function stepConfetti() {
   if (parts.length) requestAnimationFrame(stepConfetti);
   else cctx.clearRect(0, 0, cf.width, cf.height);
 }
+
+start3D();
