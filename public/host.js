@@ -372,16 +372,22 @@ function renderLobby() {
   document.querySelector('#modes [data-mode="qcm"] span').textContent = R.qcmScoring === 'first' ? 'Le premier qui trouve la bonne réponse gagne' : 'Chacun choisit parmi les propositions';
 
   const players = S.players;
+  const needMic = ms.some((x) => x.mode === 'buzzer');
   $('playerCount').textContent = `${players.length} joueur${players.length > 1 ? 's' : ''}`;
   $('lobbyPlayers').innerHTML = players.length
     ? players
         .map(
           (p) => `<div class="lp ${p.connected ? '' : 'off'}">
             <button class="kick" data-kick="${p.id}" title="Retirer">✕</button>
-            <div class="avatar" style="--c:${p.color}">${face(p)}</div><span>${esc(p.name)}</span></div>`
+            <div class="avatar" style="--c:${p.color}">${face(p)}</div><span>${esc(p.name)}</span>${
+              needMic && p.connected && !p.mic ? '<em class="mic-wait" title="Micro pas encore testé">🎤…</em>' : ''
+            }</div>`
         )
         .join('')
     : '<div class="empty">En attente des joueurs…</div>';
+  const noMic = needMic ? players.filter((p) => p.connected && !p.mic) : [];
+  $('micWait').textContent = noMic.length ? `🎤 Test du micro pas encore fait : ${noMic.map((p) => p.name).join(', ')}` : '';
+  $('micWait').classList.toggle('hidden', !noMic.length);
   const total = ms.reduce((n, x) => n + Math.min(x.rounds, x.sourceInfo.count || x.rounds), 0);
   $('startBtn').textContent = `Lancer la partie ▶  (${total} chanson${total > 1 ? 's' : ''})`;
   $('startBtn').disabled = ms.some((x) => x.sourceInfo.status !== 'ready') || !players.some((p) => p.connected);

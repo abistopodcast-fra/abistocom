@@ -7,6 +7,7 @@ const LETTERS = ['A', 'B', 'C', 'D', 'E', 'F'];
 const LETTER_COLORS = ['#ff3d81', '#22d3ee', '#a3e635', '#fbbf24', '#a78bfa', '#fb7185'];
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 const canSpeak = !!SR && window.isSecureContext;
+const IS_ANDROID = /Android/i.test(navigator.userAgent);
 
 let S = null;
 let receivedAt = 0;
@@ -15,7 +16,17 @@ let myName = localStorage.getItem('bt:name') || '';
 let joined = false;
 let viewKey = '';
 let roundLocal = {}; // infos locales pour la chanson en cours
-let micOk = localStorage.getItem('bt:mic') === '1';
+// Essai du micro : obligatoire une fois par partie (gardé tant que l'onglet reste ouvert). 'ok' ou 'skip' (il tapera)
+let micState = sessionStorage.getItem('bt:mic') || '';
+let micOk = micState === 'ok';
+let micFails = 0;
+function setMic(state) {
+  micState = state;
+  micOk = state === 'ok';
+  if (state) sessionStorage.setItem('bt:mic', state);
+  else sessionStorage.removeItem('bt:mic');
+  if (joined) socket.emit('player:mic', canSpeak ? state : 'none', () => {});
+}
 
 // ---------------------------------------------------------------- Connexion
 socket.on('connect', () => {
@@ -92,6 +103,7 @@ function join(name) {
     localStorage.setItem('bt:token', r.token);
     localStorage.setItem('bt:name', name);
     if (myPhoto) sendPhoto();
+    socket.emit('player:mic', canSpeak ? micState : 'none', () => {});
     keepAwake();
     viewKey = '';
     render();
@@ -164,15 +176,60 @@ const meaningful = (txt) =>
     .split(/[^a-z0-9]+/)
     .filter((w) => w && !FILLERS.has(w)).length > 0;
 
+// Nettoyage des répétitions (Chrome sur Android renvoie souvent plusieurs fois les mêmes mots)
+const normWords = (s) =>
+  String(s || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9 ]+/g, ' ')
+    .trim()
+    .replace(/\s+/g, ' ');
+// « billie jean billie jean billie jean » → « billie jean »
+function collapseRepeats(s) {
+  let w = String(s || '').trim().split(/\s+/).filter((x) => normWords(x)); // sans la ponctuation seule
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (let n = Math.floor(w.length / 2); n >= 1 && !changed; n--) {
+      for (let i = 0; i + 2 * n <= w.length; i++) {
+        const a = normWords(w.slice(i, i + n).join(' '));
+        if (a && a === normWords(w.slice(i + n, i + 2 * n).join(' '))) {
+          w.splice(i + n, n);
+          changed = true;
+          break;
+        }
+      }
+    }
+  }
+  return w.join(' ');
+}
+// Ajoute une phrase entendue, sauf si c'est la même que la précédente (ou un morceau / une suite de celle-ci)
+function addPhrase(list, alts) {
+  const a = normWords(alts[0]);
+  if (!a) return;
+  const last = list[list.length - 1];
+  const b = last ? normWords(last[0]) : '';
+  if (b && (a === b || b.startsWith(a) || b.endsWith(a))) return;
+  if (b && a.startsWith(b)) list[list.length - 1] = alts;
+  else list.push(alts);
+}
+
 let listener = null;
 function createListener({ onStart, onText, onSubmit, onFail, maxMs = 14000, silenceMs = 1400 }) {
   if (!canSpeak) return null;
-  const L = { finals: [], interim: '', stopped: false, started: false, restarts: 0, rec: null, silenceT: null, hardT: null };
+  // prev : phrases des écoutes précédentes (le micro se relance) ; finals : prev + écoute en cours
+  const L = { prev: [], finals: [], interim: '', stopped: false, started: false, restarts: 0, rec: null, silenceT: null, hardT: null };
   const until = Date.now() + maxMs;
-  const text = () => [...L.finals.map((f) => f[0]), L.interim].join(' ').replace(/\s+/g, ' ').trim();
+  const rawText = () => {
+    const list = L.finals.slice();
+    if (L.interim) addPhrase(list, [L.interim]);
+    return list.map((f) => f[0]).join(' ').replace(/\s+/g, ' ').trim();
+  };
+  const text = () => collapseRepeats(rawText());
 
   function candidates() {
-    const out = [text()];
+    const out = [text(), rawText()];
     for (const f of L.finals) out.push(...f);
     if (L.interim) out.push(L.interim);
     // Combinaisons : chaque variante de la dernière phrase, précédée du reste
@@ -224,7 +281,8 @@ function createListener({ onStart, onText, onSubmit, onFail, maxMs = 14000, sile
     rec.lang = 'fr-FR';
     rec.interimResults = true;
     rec.maxAlternatives = 5;
-    rec.continuous = !IS_IOS; // le mode continu est instable sur iPhone : on relance à la place
+    // Le mode continu est instable sur iPhone et répète les mots sur Android : on écoute phrase par phrase et on relance
+    rec.continuous = !IS_IOS && !IS_ANDROID;
     rec.onaudiostart = () => {
       if (!L.started) {
         L.started = true;
@@ -232,22 +290,25 @@ function createListener({ onStart, onText, onSubmit, onFail, maxMs = 14000, sile
       }
     };
     rec.onresult = (e) => {
+      // On relit tous les résultats de cette écoute à chaque fois (au lieu d'ajouter les nouveaux) :
+      // un même morceau renvoyé deux fois n'est donc compté qu'une fois
+      const finals = L.prev.slice();
       let interim = '';
-      for (let i = e.resultIndex; i < e.results.length; i++) {
+      for (let i = 0; i < e.results.length; i++) {
         const res = e.results[i];
         if (res.isFinal) {
           const alts = Array.from(res).map((a) => a.transcript.trim()).filter(Boolean);
-          if (alts.length) L.finals.push(alts);
-        } else interim += res[0].transcript;
+          if (alts.length) addPhrase(finals, alts);
+        } else interim += ' ' + res[0].transcript;
       }
-      L.interim = interim.trim();
+      L.finals = finals;
+      L.interim = interim.replace(/\s+/g, ' ').trim();
       onText(text());
       armSilence();
     };
     rec.onerror = (e) => {
       if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
-        micOk = false;
-        localStorage.removeItem('bt:mic');
+        if (micState === 'ok') setMic('');
         fail('denied');
       } else if (e.error === 'audio-capture') fail('nomic');
     };
@@ -255,9 +316,10 @@ function createListener({ onStart, onText, onSubmit, onFail, maxMs = 14000, sile
       if (L.stopped || L.rec !== rec) return;
       L.rec = null;
       if (L.interim) {
-        L.finals.push([L.interim]);
+        addPhrase(L.finals, [L.interim]);
         L.interim = '';
       }
+      L.prev = L.finals.slice();
       // Le micro s'est coupé : si on a déjà quelque chose, on laisse le temps de compléter
       if (Date.now() < until - 600 && L.restarts < 12) {
         L.restarts++;
@@ -358,8 +420,9 @@ const MODE_TXT = { buzzer: '🔔 Buzzer', qcm: '🔢 QCM', ecrit: '⌨️ Écrit
 function renderLobby(m) {
   const ms = S.settings.manches;
   const needMic = ms.some((x) => x.mode === 'buzzer');
+  if (needMic && canSpeak && !micState) return renderMicTest(m);
   setView(
-    'lobby' + JSON.stringify(ms.map((x) => [x.mode, x.rounds, x.source.label])) + micOk + m.avatar + m.photo,
+    'lobby' + JSON.stringify(ms.map((x) => [x.mode, x.rounds, x.source.label])) + micState + m.avatar + m.photo,
     `<button class="me-big photo-change" id="meBig" type="button"><span class="avatar" style="--c:${m.color}">${face(m)}</span><small>${m.photo ? '📸 Changer ma photo' : '📸 Prendre ma photo'}</small></button>
      <div class="big">Tu es dans la partie !</div>
      <p class="sub">En attente du lancement sur l’écran…</p>
@@ -367,39 +430,77 @@ function renderLobby(m) {
        .map((x, i) => `<span class="chip">${ms.length > 1 ? `${i + 1}. ` : ''}${MODE_TXT[x.mode]} · ${esc(x.source.label || x.source.value)}</span>`)
        .join('')}</div>
      ${
-       needMic && canSpeak
-         ? micOk
-           ? '<p class="note">🎤 Micro prêt</p>'
-           : `<button class="btn ghost wide" id="micTest">🎤 Activer le micro</button><p class="note" id="micNote">En mode buzzer, tu donnes ta réponse à voix haute.</p>`
-         : needMic
+       !needMic
+         ? ''
+         : !canSpeak
            ? '<p class="note warn">Micro indisponible : après ton buzz, tu taperas ta réponse.</p>'
-           : ''
+           : micOk
+             ? '<p class="note">🎤 Micro prêt</p>'
+             : '<p class="note warn">⌨️ Après ton buzz, tu taperas ta réponse.</p>'
      }
      <button class="btn ghost" id="leave" style="margin-top:12px;font-size:13px;padding:10px 16px">Changer de prénom</button>`,
     () => {
       $('meBig').onclick = takePhoto;
-      const t = $('micTest');
-      if (t)
-        t.onclick = () => {
-          $('micNote').textContent = 'Un instant…';
-          const L = createListener({
-            maxMs: 8000,
-            onStart: () => ($('micNote').textContent = '🎤 Dis par exemple « Billie Jean »…'),
-            onText: (txt) => ($('micNote').textContent = `« ${txt} »`),
-            onSubmit: (alts, txt) => {
-              micOk = true;
-              localStorage.setItem('bt:mic', '1');
-              $('micNote').textContent = `✅ Entendu : « ${txt} »`;
-              setTimeout(() => { viewKey = ''; render(); }, 1800);
-            },
-            onFail: (why) =>
-              ($('micNote').textContent =
-                why === 'denied' ? 'Micro refusé : autorise-le dans les réglages du navigateur, ou tu taperas tes réponses.' : 'Rien entendu… réessaie en parlant près du téléphone.'),
-          });
-          if (!L) $('micNote').textContent = 'Impossible de démarrer le micro.';
-        };
       $('leave').onclick = () => {
         joined = false;
+        viewKey = '';
+        render();
+      };
+    }
+  );
+}
+
+// Étape obligatoire avant de jouer au buzzer : dire une phrase au micro (autorise le micro et le « réveille »)
+function renderMicTest(m) {
+  const canSkip = micFails >= 2;
+  setView(
+    'mictest' + canSkip,
+    `<div class="me-big"><span class="avatar" style="--c:${m.color}">${face(m)}</span></div>
+     <div class="big">Dernière étape :<br>teste ton micro 🎤</div>
+     <p class="sub">Appuie sur le bouton, puis dis bien fort<br><b class="say">« Billie Jean »</b></p>
+     <button class="btn wide" id="micTest">🎤 J’appuie et je parle</button>
+     <p class="note" id="micNote">Obligatoire pour jouer au buzzer : ça règle le micro de ton téléphone.</p>
+     ${canSkip ? '<button class="btn ghost" id="micSkip" style="font-size:13px;padding:10px 16px">Mon micro ne marche pas : je taperai mes réponses</button>' : ''}`,
+    () => {
+      const note = (t) => ($('micNote').textContent = t);
+      $('micTest').onclick = () => {
+        $('micTest').disabled = true;
+        note('Un instant…');
+        const again = (msg) => {
+          micFails++;
+          note(msg);
+          $('micTest').disabled = false;
+          $('micTest').textContent = '🎤 Réessayer';
+          if (micFails >= 2 && !$('micSkip')) {
+            viewKey = '';
+            render();
+            note(msg);
+          }
+        };
+        const L = createListener({
+          maxMs: 8000,
+          onStart: () => note('🎤 Je t’écoute… dis « Billie Jean »'),
+          onText: (txt) => note(`« ${txt} »`),
+          onSubmit: (alts, txt) => {
+            note(`✅ Entendu : « ${txt} »`);
+            $('micTest').textContent = '✅ Micro prêt !';
+            setTimeout(() => {
+              setMic('ok');
+              viewKey = '';
+              render();
+            }, 1500);
+          },
+          onFail: (why) =>
+            again(
+              why === 'denied'
+                ? 'Micro refusé : autorise-le dans les réglages du navigateur (le cadenas à côté de l’adresse), puis réessaie.'
+                : 'Rien entendu… parle plus près du téléphone et réessaie.'
+            ),
+        });
+        if (!L) again('Impossible de démarrer le micro.');
+      };
+      if ($('micSkip')) $('micSkip').onclick = () => {
+        setMic('skip');
         viewKey = '';
         render();
       };
@@ -457,8 +558,8 @@ function onBuzz(e) {
   roundLocal.pending = null;
   roundLocal.heard = '';
   roundLocal.micReady = false;
-  // On démarre le micro tout de suite, dans le geste du doigt (obligatoire sur iPhone)
-  roundLocal.listening = startMic();
+  // On démarre le micro tout de suite, dans le geste du doigt (obligatoire sur iPhone) ; « je taperai » : clavier directement
+  roundLocal.listening = micState === 'skip' ? false : startMic();
   socket.emit('player:buzz', (res) => {
     roundLocal.buzzing = false;
     btn && btn.classList.remove('pressed');

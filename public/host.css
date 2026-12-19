@@ -294,3 +294,7 @@ body.shake #game { animation: shake 0.5s; }
 .qr-wait .spinner { border-color: #ddd; border-top-color: var(--violet); }
 .qr-mode.room-code { font-size: 1.7em; letter-spacing: 0.06em; }
 .chips-tip { margin: 0.4em 0 0; font-size: 0.8em; color: var(--muted); }
+
+/* Test du micro pas encore fait */
+.lp .mic-wait { font-style: normal; font-size: 0.75em; color: var(--amber); animation: pulse 1.4s infinite; }
+.mic-wait-line { margin: 0.6em 0 0; color: var(--amber); font-weight: 700; font-size: 0.95em; }
