@@ -169,6 +169,64 @@ function ensureAudioCtx() {
   if (audioCtx.state === 'suspended') audioCtx.resume();
 }
 
+// L'extrait de Deezer (30 s) est pris dans la chanson, souvent sans l'intro. On l'analyse pour trouver :
+// - start : les 8 secondes les plus discrètes (peu de son, peu de voix) → début du jeu, plus difficile
+// - peak : les 12 secondes les plus fortes → au moment de la réponse
+async function analyseExtract(url) {
+  const data = await (await fetch(url)).arrayBuffer();
+  const rate = 22050;
+  const Off = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+  const buf = await new Off(1, rate, rate).decodeAudioData(data);
+  // Deux pistes : tout le son, et la bande de la voix (300 à 3400 Hz)
+  const off = new Off(2, Math.ceil(buf.duration * rate), rate);
+  const src = off.createBufferSource();
+  src.buffer = buf;
+  const merge = off.createChannelMerger(2);
+  const mono = off.createGain();
+  mono.channelCount = 1;
+  mono.channelCountMode = 'explicit';
+  const hi = off.createBiquadFilter();
+  hi.type = 'highpass';
+  hi.frequency.value = 300;
+  const lo = off.createBiquadFilter();
+  lo.type = 'lowpass';
+  lo.frequency.value = 3400;
+  src.connect(mono);
+  mono.connect(merge, 0, 0);
+  mono.connect(hi).connect(lo).connect(merge, 0, 1);
+  merge.connect(off.destination);
+  src.start();
+  const out = await off.startRendering();
+  const half = rate / 2;
+  const db = (ch) => {
+    const x = out.getChannelData(ch);
+    const list = [];
+    for (let i = 0; i + half <= x.length; i += half) {
+      let s = 0;
+      for (let j = i; j < i + half; j++) s += x[j] * x[j];
+      list.push(10 * Math.log10(1e-9 + s / half));
+    }
+    return list;
+  };
+  const all = db(0);
+  const voice = db(1);
+  const avg = (l, i, n) => l.slice(i, i + n).reduce((a, b) => a + b, 0) / n;
+  let start = 0;
+  let peak = 0;
+  let low = Infinity;
+  let high = -Infinity;
+  for (let i = 0; i + 16 <= all.length; i++) {
+    if (avg(all, i, 2) < -45) continue; // pas de départ dans un silence
+    const v = avg(all, i, 16) * 0.4 + avg(voice, i, 16) * 0.6;
+    if (v < low) [low, start] = [v, i / 2];
+  }
+  for (let i = 0; i + 24 <= all.length; i++) {
+    const v = avg(all, i, 24);
+    if (v > high) [high, peak] = [v, i / 2];
+  }
+  return { start, peak };
+}
+
 function loadRoundAudio(round) {
   if (audio && audio.roundId === round.id) return;
   stopAudio();
@@ -176,19 +234,39 @@ function loadRoundAudio(round) {
   el.src = round.audio;
   el.loop = true;
   el.preload = 'auto';
-  const a = { el, roundId: round.id, readySent: false, gain: null };
+  const a = { el, roundId: round.id, readySent: false, gain: null, peak: null };
   if (audioCtx) {
     const src = audioCtx.createMediaElementSource(el);
     a.gain = audioCtx.createGain();
     a.gain.gain.value = 0;
     src.connect(a.gain).connect(analyser);
   }
+  let canPlay = false;
+  let placed = false;
   const ready = () => {
-    if (a.readySent) return;
+    if (a.readySent || !canPlay || !placed) return;
     a.readySent = true;
     socket.emit('host:ready', round.id);
   };
-  el.addEventListener('canplaythrough', ready);
+  // Si l'analyse échoue ou traîne, on joue l'extrait depuis son début
+  const place = (at) => {
+    if (placed) return;
+    placed = true;
+    if (at) el.currentTime = at;
+    ready();
+  };
+  el.addEventListener('canplaythrough', () => {
+    canPlay = true;
+    ready();
+  });
+  const tricky = S.settings.rules.tricky;
+  analyseExtract(round.audio)
+    .then((x) => {
+      a.peak = x.peak;
+      place(tricky ? x.start : 0);
+    })
+    .catch(() => place(0));
+  setTimeout(() => place(0), 4000);
   el.addEventListener('error', () => socket.emit('host:audioError', round.id));
   el.load();
   audio = a;
@@ -256,10 +334,10 @@ function syncAudio(prev) {
   if (phase === 'playing' && r.running) playAudio(1);
   else if (phase === 'answering') pauseAudio();
   else if (phase === 'reveal') {
-    // Bonne réponse : la musique repart à fond (« passe au refrain »)
+    // Réponse : la musique saute au passage le plus fort de l'extrait
     if (audio) {
-      if (prev && prev.phase !== 'reveal' && r.reveal.results.length && audio.el.duration) {
-        audio.el.currentTime = Math.min(audio.el.duration - 12, Math.max(audio.el.currentTime, audio.el.duration * 0.45));
+      if (prev && prev.phase !== 'reveal' && audio.el.duration) {
+        audio.el.currentTime = audio.peak != null ? audio.peak : Math.min(audio.el.duration - 12, Math.max(audio.el.currentTime, audio.el.duration * 0.45));
       }
       playAudio(1);
     }
@@ -542,6 +620,7 @@ const RULE_GROUPS = [
     ['family', 'Écarter les paroles grossières'],
     ['rap', 'Rap', RAP],
     ['avoidRepeat', 'Éviter les chansons déjà passées'],
+    ['tricky', 'Commencer par un passage difficile'],
   ]],
 ];
 let rulesMode = ''; // jeu mis en avant dans la fenêtre
