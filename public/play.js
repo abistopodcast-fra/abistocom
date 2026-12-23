@@ -55,6 +55,9 @@ function renderRoom(error) {
   joined = false;
   roomCode = '';
   $('bar').classList.add('hidden');
+  $('reactbar').classList.add('hidden');
+  $('pausedBox').classList.add('hidden');
+  document.body.classList.remove('has-react');
   viewKey = '';
   setView(
     'room',
@@ -79,6 +82,11 @@ socket.on('disconnect', (why) => why !== 'io server disconnect' && $('offline').
 socket.on('state', (s) => {
   S = s;
   receivedAt = performance.now();
+  // Ce n'est plus à moi de parler (réponse refusée par l'écran, temps écoulé…) : on coupe le micro
+  if (roundLocal.granted && !(S.phase === 'answering' && S.round && S.round.buzzer === myId)) {
+    roundLocal.granted = false;
+    stopListening();
+  }
   if (joined && !S.players.some((p) => p.id === myId)) {
     // Retiré de la partie par l'écran principal
     joined = false;
@@ -90,18 +98,49 @@ socket.on('state', (s) => {
 socket.on('fx', (e) => {
   if (e.type === 'wrong' && e.playerId === myId) {
     navigator.vibrate && navigator.vibrate([60, 60, 60]);
+    flashRed();
   }
 });
+function flashRed() {
+  const f = document.createElement('div');
+  f.className = 'red-flash';
+  f.onanimationend = () => f.remove();
+  document.body.appendChild(f);
+}
+// Pluie de confettis quand on a été le plus rapide
+function party() {
+  const colors = ['#ff3d81', '#22d3ee', '#a3e635', '#fbbf24', '#a78bfa', '#fff'];
+  const box = document.createElement('div');
+  box.className = 'party';
+  box.innerHTML = Array.from({ length: 60 }, (_, i) => `<i style="left:${Math.random() * 100}%;background:${colors[i % 6]};animation-delay:${Math.random() * 0.6}s;animation-duration:${1.6 + Math.random() * 1.4}s"></i>`).join('');
+  document.body.appendChild(box);
+  setTimeout(() => box.remove(), 4000);
+}
+
+// ---------- Réactions : des émojis qui s'envolent sur le grand écran
+const REACTIONS = ['😂', '🔥', '👏', '😱', '❤️', '🙈'];
+$('reactbar').innerHTML = REACTIONS.map((e) => `<button type="button">${e}</button>`).join('');
+$('reactbar').onclick = (ev) => {
+  const b = ev.target.closest('button');
+  if (!b || $('reactbar').classList.contains('cooling')) return;
+  socket.emit('player:react', b.textContent, () => {});
+  navigator.vibrate && navigator.vibrate(20);
+  b.classList.remove('sent');
+  void b.offsetWidth;
+  b.classList.add('sent');
+  $('reactbar').classList.add('cooling');
+  setTimeout(() => $('reactbar').classList.remove('cooling'), 750);
+};
 
 function join(name) {
   socket.emit('player:join', { name, playerId: myId, token: localStorage.getItem('bt:token') }, (r) => {
     if (r.error) return alert(r.error);
     myId = r.playerId;
-    myName = name;
+    myName = r.name || name; // « Papa 2 » si le prénom est déjà pris
     joined = true;
     localStorage.setItem('bt:id', myId);
     localStorage.setItem('bt:token', r.token);
-    localStorage.setItem('bt:name', name);
+    localStorage.setItem('bt:name', myName);
     if (myPhoto) sendPhoto();
     socket.emit('player:mic', canSpeak ? micState : 'none', () => {});
     keepAwake();
@@ -110,15 +149,14 @@ function join(name) {
   });
 }
 
-async function keepAwake() {
-  try {
-    if ('wakeLock' in navigator) {
-      await navigator.wakeLock.request('screen');
-      document.addEventListener('visibilitychange', () => {
-        if (document.visibilityState === 'visible') navigator.wakeLock.request('screen').catch(() => {});
-      });
-    }
-  } catch (e) {}
+// L'écran du téléphone reste allumé pendant la partie
+let awake = false;
+function keepAwake() {
+  if (awake || !('wakeLock' in navigator)) return;
+  awake = true;
+  const lock = () => document.visibilityState === 'visible' && navigator.wakeLock.request('screen').catch(() => {});
+  lock();
+  document.addEventListener('visibilitychange', lock);
 }
 
 const curManche = () => S.manche || S.settings.manches[0];
@@ -167,6 +205,18 @@ const playerById = (id) => (S && S.players.find((p) => p.id === id)) || { name: 
 // - envoie la réponse après un court silence, ou quand le joueur appuie sur « Envoyer »
 // - transmet toutes les variantes comprises au serveur, qui choisit la meilleure
 const IS_IOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+// Navigateurs intégrés (lien ouvert depuis Messenger, Instagram…) : le micro y marche rarement
+const IN_APP = /FBAN|FBAV|Instagram|Snapchat|Line\/|; wv\)/i.test(navigator.userAgent);
+const BROWSER = IS_IOS ? 'Safari' : 'Chrome';
+// Que faire quand le micro ne marche pas
+function micHelp(why) {
+  if (IN_APP) return `Ouvre ce lien dans ${BROWSER} : le micro ne marche pas depuis cette application.`;
+  if (why === 'denied') return 'Micro refusé : touche l’icône à gauche de l’adresse (ou « aA »), autorise le micro, puis réessaie.';
+  if (why === 'service') return IS_IOS ? 'Active la dictée : Réglages → Général → Clavier → «\u00a0Activer Dictée\u00a0». Puis recharge la page avec Safari.' : 'La reconnaissance vocale est coupée : ouvre le lien dans Chrome.';
+  if (why === 'network') return 'Le micro a besoin d’internet : vérifie ta connexion.';
+  if (why === 'nomic') return 'Aucun micro trouvé sur ce téléphone.';
+  return 'Rien entendu… parle plus près du téléphone et réessaie.';
+}
 const FILLERS = new Set(['euh', 'heu', 'hum', 'hmm', 'bah', 'ben', 'bon', 'alors', 'c', 'est', 'cest', 'ce', 'je', 'crois', 'pense', 'attends', 'attend', 'ah', 'oh', 'eh', 'ok', 'oui', 'non', 'mais', 'euhh', 'mmh', 'ça', 'ca', 'sais', 'pas', 'que', 'le', 'la', 'les', 'un', 'une', 'de', 'du', 'des']);
 const meaningful = (txt) =>
   String(txt || '')
@@ -216,7 +266,12 @@ function addPhrase(list, alts) {
 }
 
 let listener = null;
-function createListener({ onStart, onText, onSubmit, onFail, maxMs = 14000, silenceMs = 1700 }) {
+// Le rond du micro s'anime quand le téléphone entend une voix
+function hearing(on) {
+  const mb = document.getElementById('micBig') || document.getElementById('micTest');
+  if (mb) mb.classList.toggle('hearing', on);
+}
+function createListener({ onStart, onText, onSubmit, onFail, maxMs = 14000, silenceMs = 1500 }) {
   if (!canSpeak) return null;
   // prev : phrases des écoutes précédentes (le micro se relance) ; finals : prev + écoute en cours
   const L = { prev: [], finals: [], interim: '', guesses: [], errors: 0, stopped: false, started: false, restarts: 0, rec: null, silenceT: null, hardT: null };
@@ -289,7 +344,10 @@ function createListener({ onStart, onText, onSubmit, onFail, maxMs = 14000, sile
         onStart && onStart();
       }
     };
+    rec.onspeechstart = () => hearing(true);
+    rec.onspeechend = () => hearing(false);
     rec.onresult = (e) => {
+      hearing(true);
       // On relit tous les résultats de cette écoute à chaque fois (au lieu d'ajouter les nouveaux) :
       // un même morceau renvoyé deux fois n'est donc compté qu'une fois
       const finals = L.prev.slice();
@@ -314,8 +372,10 @@ function createListener({ onStart, onText, onSubmit, onFail, maxMs = 14000, sile
     };
     rec.onerror = (e) => {
       if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
+        // Déjà quelque chose d'entendu (iPhone, à la relance) : on l'envoie au lieu de tout perdre
+        if (meaningful(text())) return submit();
         if (micState === 'ok') setMic('');
-        fail('denied');
+        fail(e.error === 'not-allowed' ? 'denied' : 'service');
       } else if (e.error === 'audio-capture') fail('nomic');
       else if (e.error === 'network' && ++L.errors >= 2 && !meaningful(text())) fail('network');
     };
@@ -357,6 +417,12 @@ function setView(key, html, after) {
   if (key === viewKey) return false;
   viewKey = key;
   app.innerHTML = html;
+  // Petite entrée en fondu, sauf là où chaque fraction de seconde compte
+  app.classList.remove('enter');
+  if (/^(lobby|ready|inter|reveal|final|found|other)/.test(key)) {
+    void app.offsetWidth;
+    app.classList.add('enter');
+  }
   if (after) after();
   return true;
 }
@@ -364,14 +430,20 @@ function setView(key, html, after) {
 function render() {
   if (!S) return;
   const m = me();
-  if (!joined || !m) return renderJoin();
+  const inGame = joined && !!m;
+  const showReact = inGame && ['lobby', 'reveal', 'intermission', 'final'].includes(S.phase);
+  $('reactbar').classList.toggle('hidden', !showReact);
+  document.body.classList.toggle('has-react', showReact);
+  $('pausedBox').classList.toggle('hidden', !(inGame && S.paused));
+  if (!inGame) return renderJoin();
 
   $('bar').classList.remove('hidden');
   $('meAvatar').innerHTML = face(m);
   $('meAvatar').style.setProperty('--c', m.color);
   $('meName').textContent = m.name;
   $('meScore').textContent = m.score;
-  const rank = [...S.players].sort((a, b) => b.score - a.score).findIndex((p) => p.id === myId) + 1;
+  $('meUnit').textContent = Math.abs(m.score) > 1 ? 'pts' : 'pt';
+  const rank = 1 + S.players.filter((p) => p.score > m.score).length; // à égalité, même place
   $('meRank').textContent = S.phase === 'lobby' ? '' : `· ${rank}${rank === 1 ? 'er' : 'e'}`;
   document.body.style.setProperty('--c', m.color);
 
@@ -383,7 +455,7 @@ function render() {
       return renderLobby(m);
     case 'loading':
     case 'countdown':
-      return setView('ready' + r.id, `<p class="sub">Chanson ${r.number} / ${r.total}</p><div class="big">Prépare-toi…</div><div class="result-icon">🎧</div>`);
+      return setView('ready' + r.id + S.phase, `<p class="sub">Chanson ${r.number} / ${r.total}</p><div class="big">Prépare-toi…</div>${S.phase === 'countdown' ? '<div class="cd" id="cd">3</div>' : '<div class="result-icon">🎧</div>'}<div class="waves"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>`);
     case 'playing':
     case 'answering':
       if (curManche().mode === 'buzzer') return renderBuzzer(m, r);
@@ -400,6 +472,7 @@ function render() {
 
 function renderJoin() {
   $('bar').classList.add('hidden');
+  $('reactbar').classList.add('hidden');
   setView(
     'join',
     `<h1 class="logo"><span class="grad-text">BLIND</span><br>TEST</h1>
@@ -445,6 +518,7 @@ function renderLobby(m) {
              ? '<p class="note">🎤 Micro prêt</p>'
              : '<p class="note warn">⌨️ Après ton buzz, tu taperas ta réponse.</p>'
      }
+     <div class="crew" id="crew"></div>
      <button class="btn ghost" id="leave" style="margin-top:12px;font-size:13px;padding:10px 16px">Changer de prénom</button>`,
     () => {
       $('meBig').onclick = takePhoto;
@@ -455,6 +529,29 @@ function renderLobby(m) {
       };
     }
   );
+  renderCrew();
+}
+// Les autres joueurs, qui apparaissent au fur et à mesure (sans redessiner toute la page)
+function renderCrew() {
+  const box = $('crew');
+  if (!box) return;
+  const known = new Map([...box.children].map((el) => [el.dataset.id, el]));
+  for (const p of S.players.filter((x) => x.id !== myId && x.connected)) {
+    let el = known.get(p.id);
+    known.delete(p.id);
+    if (!el) {
+      el = document.createElement('div');
+      el.dataset.id = p.id;
+      el.className = 'mate';
+      box.appendChild(el);
+    }
+    const html = `<span class="avatar" style="--c:${p.color}">${face(p)}</span><small>${esc(p.name)}</small>`;
+    if (el.dataset.html !== html) {
+      el.dataset.html = html;
+      el.innerHTML = html;
+    }
+  }
+  known.forEach((el) => el.remove());
 }
 
 // Étape obligatoire avant de jouer au buzzer : dire une phrase au micro (autorise le micro et le « réveille »)
@@ -467,6 +564,7 @@ function renderMicTest(m) {
      <p class="sub">Appuie sur le bouton, puis dis bien fort<br><b class="say">« Billie Jean »</b></p>
      <button class="btn wide" id="micTest">🎤 J’appuie et je parle</button>
      <p class="note" id="micNote">Obligatoire pour jouer au buzzer : ça règle le micro de ton téléphone.</p>
+     ${IN_APP ? `<p class="note warn">${micHelp()}</p>` : ''}
      ${canSkip ? '<button class="btn ghost" id="micSkip" style="font-size:13px;padding:10px 16px">Mon micro ne marche pas : je taperai mes réponses</button>' : ''}`,
     () => {
       const note = (t) => ($('micNote').textContent = t);
@@ -497,12 +595,7 @@ function renderMicTest(m) {
               render();
             }, 1500);
           },
-          onFail: (why) =>
-            again(
-              why === 'denied'
-                ? 'Micro refusé : autorise-le dans les réglages du navigateur (le cadenas à côté de l’adresse), puis réessaie.'
-                : 'Rien entendu… parle plus près du téléphone et réessaie.'
-            ),
+          onFail: (why) => again(micHelp(why)),
         });
         if (!L) again('Impossible de démarrer le micro.');
       };
@@ -566,11 +659,7 @@ function onBuzz(e) {
   const btn = $('buzzBtn');
   btn.classList.add('pressed');
   navigator.vibrate && navigator.vibrate(80);
-  roundLocal.buzzing = true;
-  roundLocal.granted = false;
-  roundLocal.pending = null;
-  roundLocal.heard = '';
-  roundLocal.micReady = false;
+  Object.assign(roundLocal, { buzzing: true, granted: false, pending: null, heard: '', all: null, micReady: false, micFailed: false, micWhy: '', sent: false, askedTime: false });
   // On démarre le micro tout de suite, dans le geste du doigt (obligatoire sur iPhone) ; « je taperai » : clavier directement
   roundLocal.listening = micState === 'skip' ? false : startMic();
   socket.emit('player:buzz', (res) => {
@@ -635,14 +724,19 @@ function sendAnswer(alts) {
 
 function renderSpeak(m, r) {
   const typed = roundLocal.micFailed || !roundLocal.listening;
-  const why = { nothing: 'Je n’ai rien entendu 🤔', denied: 'Micro refusé', nomic: 'Micro introuvable', network: 'Pas assez de réseau pour le micro' }[roundLocal.micWhy] || '';
+  const why = roundLocal.micWhy ? (roundLocal.micWhy === 'nothing' ? 'Je n’ai rien entendu 🤔' : micHelp(roundLocal.micWhy)) : '';
+  // Taper prend plus de temps que parler : on demande un peu de temps en plus
+  if (typed && !roundLocal.askedTime) {
+    roundLocal.askedTime = true;
+    socket.emit('player:needTime', () => {});
+  }
   setView(
     'speak' + r.id + typed,
     typed
       ? `<div class="big">À toi ! Tape ta réponse</div>
-         ${why ? `<p class="sub">${why}</p>` : ''}
+         ${why ? `<p class="note warn">${why}</p>` : ''}
          <form class="typed-row" id="tf"><input class="field" id="ta" placeholder="${answerHint()}" autocomplete="off" enterkeyhint="send"><button class="btn">OK</button></form>
-         ${canSpeak && roundLocal.micWhy !== 'denied' ? '<button class="btn ghost" id="retryMic">🎤 Réessayer au micro</button>' : ''}
+         ${canSpeak && !['denied', 'service', 'nomic'].includes(roundLocal.micWhy) ? '<button class="btn ghost" id="retryMic">🎤 Réessayer au micro</button>' : ''}
          <div class="timer-line"><i id="tl"></i></div>${hintList(r)}`
       : `<div class="mic-big ${roundLocal.micReady ? 'live' : ''}" id="micBig" style="--c:${m.color}">🎤</div>
          <div class="big" id="micState">${roundLocal.micReady ? 'Parle maintenant !' : 'Un instant…'}</div>
@@ -694,11 +788,12 @@ function renderQcm(m, r) {
     return setView('qcmout' + r.id, `<div class="result-icon">❌</div><div class="big">Mauvaise réponse</div><p class="sub">Tu es éliminé pour cette chanson… croise les doigts !</p>`);
   }
   const mine = roundLocal.pick;
+  const done = mine != null || m.answered;
   setView(
-    'qcm' + r.id + (mine ?? '') + r.open,
-    `<p class="sub">Chanson ${r.number} / ${r.total} · ${!r.open ? 'Écoute et lis les propositions…' : mine != null ? 'Réponse envoyée, attends les autres…' : S.settings.rules.qcmScoring === 'first' ? 'Le premier qui trouve gagne !' : 'Une seule réponse : choisis bien !'}</p>
+    'qcm' + r.id + (mine ?? '') + done + r.open,
+    `<p class="sub">Chanson ${r.number} / ${r.total} · ${!r.open ? 'Écoute et lis les propositions…' : done ? 'Réponse envoyée, attends les autres…' : S.settings.rules.qcmScoring === 'first' ? 'Le premier qui trouve gagne !' : 'Une seule réponse : choisis bien !'}</p>
      ${r.open ? '' : '<div class="wait-line">🔒 Réponses dans <b id="waitN"></b></div>'}
-     <div class="qcm ${!r.open ? 'wait' : mine == null ? '' : 'done'}" id="qcm">
+     <div class="qcm ${!r.open ? 'wait' : done ? 'done' : ''}" id="qcm">
        ${(r.choices || [])
          .map((c, i) => `<button data-i="${i}" class="${mine === i ? 'mine' : ''}"><span class="letter" style="background:${LETTER_COLORS[i]}">${LETTERS[i]}</span>${choiceText(c)}</button>`)
          .join('')}
@@ -707,7 +802,7 @@ function renderQcm(m, r) {
     () => {
       $('qcm').onclick = (e) => {
         const b = e.target.closest('button');
-        if (!b || roundLocal.pick != null || !S.round || !S.round.open) return;
+        if (!b || roundLocal.pick != null || me().answered || !S.round || !S.round.open) return;
         const i = Number(b.dataset.i);
         roundLocal.pick = i;
         navigator.vibrate && navigator.vibrate(40);
@@ -732,7 +827,7 @@ function renderTyped(m, r) {
     return setView('out' + r.id, `<div class="result-icon">😬</div><div class="big">Plus d’essais</div><p class="sub">Attends la réponse…</p>`);
   }
   if (m.found) {
-    return setView('found' + r.id, `<div class="result-icon">✅</div><div class="big">Trouvé !</div><div class="result-pts">+${roundLocal.points || ''}</div><p class="sub">Attends les autres…</p>`);
+    return setView('found' + r.id, `<div class="result-icon">✅</div><div class="big">Trouvé !</div>${roundLocal.points != null ? `<div class="result-pts">+${roundLocal.points}</div>` : ''}<p class="sub">Attends les autres…</p>`);
   }
   const placeholder = answerHint();
   const fresh = setView(
@@ -750,6 +845,7 @@ function renderTyped(m, r) {
         const v = input.value.trim();
         if (!v) return;
         socket.emit('player:typed', v, (res) => {
+          if (res && res.idle) return;
           if (res && res.ok) {
             roundLocal.points = res.points;
             navigator.vibrate && navigator.vibrate(80);
@@ -777,42 +873,78 @@ function renderTyped(m, r) {
 }
 
 // ----- Réponse
+const ordinal = (n) => (n === 1 ? '1er' : `${n}e`);
+const seconds = (t) => (t / 1000).toFixed(1).replace('.', ',');
+// « Tu es 2e, à 3 pts de Tom » (à égalité de points, même place pour tout le monde)
+function standing() {
+  const mine = me() && me().score;
+  if (S.players.length < 2 || mine == null) return '';
+  const ahead = S.players.filter((p) => p.score > mine).sort((a, b) => a.score - b.score);
+  const tied = S.players.some((p) => p.id !== myId && p.score === mine);
+  if (!ahead.length) {
+    if (tied) return '👑 Ex æquo en tête !';
+    const gap = mine - Math.max(...S.players.filter((p) => p.id !== myId).map((p) => p.score));
+    return `👑 Tu es en tête, avec ${gap} pt${gap > 1 ? 's' : ''} d’avance`;
+  }
+  const gap = ahead[0].score - mine;
+  return `Tu es ${ordinal(ahead.length + 1)}${tied ? ' ex æquo' : ''}, à ${gap} pt${gap > 1 ? 's' : ''} de ${esc(ahead[0].name)}`;
+}
 function renderReveal(m, r) {
   stopListening();
   const rv = r.reveal;
   const mineRes = rv.results.find((x) => x.playerId === myId);
+  const pen = rv.penalties.find((x) => x.playerId === myId);
   const winner = rv.winner && rv.winner !== myId ? playerById(rv.winner) : null;
   const rank = rv.results.indexOf(mineRes) + 1;
   const n = rv.results.length;
-  setView(
+  const first = !!mineRes && rv.results[0] === mineRes;
+  const fresh = setView(
     'reveal' + r.id,
     `${
       mineRes
-        ? `<div class="result-icon">${rv.results[0] === mineRes ? '🏆' : '🎉'}</div><div class="big">${rv.results[0] === mineRes ? 'Le plus rapide !' : n > 1 ? `${rank}e sur ${n} bonnes réponses` : 'Bravo !'}</div><div class="result-pts">+${mineRes.points}</div>${mineRes.time != null ? `<p class="sub">en ${(mineRes.time / 1000).toFixed(1).replace('.', ',')} s</p>` : ''}`
-        : `<div class="result-icon">${winner ? '😅' : '🤷'}</div><div class="big">${n > 1 ? `${n} joueurs ont trouvé` : winner ? `${esc(winner.name)} a trouvé` : 'Personne n’a trouvé'}</div>`
+        ? `<div class="result-icon">${first ? '🏆' : '🎉'}</div><div class="big">${first ? (n > 1 ? 'Le plus rapide !' : 'Bravo !') : `${ordinal(rank)} sur ${n} bonnes réponses`}</div><div class="result-pts">+${mineRes.points}</div>${mineRes.time != null ? `<p class="sub">en ${seconds(mineRes.time)} s</p>` : ''}${m.streak >= 2 ? `<div class="chip streak-chip">🔥 ${m.streak} d’affilée !</div>` : ''}`
+        : `<div class="result-icon">${winner ? '😅' : '🤷'}</div><div class="big">${n > 1 ? `${n} joueurs ont trouvé` : winner ? `${esc(winner.name)} a trouvé` : 'Personne n’a trouvé'}</div>${pen ? `<div class="result-pts lost">${pen.points}</div>` : ''}`
     }
-     <div class="track">${rv.cover ? `<img src="${esc(rv.cover)}" alt="">` : ''}<div><b>${esc(rv.title)}</b><span>${esc(rv.artist)}</span></div></div>`
+     <div class="track">${rv.cover ? `<img src="${esc(rv.cover)}" alt="">` : ''}<div><b>${esc(rv.title)}</b><span>${esc(rv.artist)}</span></div></div>
+     <p class="standing">${standing()}</p>`
   );
+  if (fresh && first) {
+    party();
+    navigator.vibrate && navigator.vibrate([60, 40, 60, 40, 120]);
+  }
 }
 
 function renderFinal(m, rank) {
   const icon = rank === 1 ? '🏆' : rank === 2 ? '🥈' : rank === 3 ? '🥉' : '🎵';
-  setView(
+  const stats = [
+    ['🎯', 'bonnes réponses', m.good],
+    ['🔥', 'meilleure série', m.bestStreak],
+    ['⚡', 'record', m.fastest != null ? `${seconds(m.fastest)} s` : '—'],
+  ];
+  const fresh = setView(
     'final' + m.score + rank,
     `<div class="result-icon">${icon}</div>
-     <div class="big">${rank === 1 ? 'Victoire !' : `${rank}${rank === 1 ? 'er' : 'e'} place`}</div>
-     <div class="result-pts">${m.score} pts</div>
+     <div class="big">${rank === 1 ? 'Victoire !' : `${ordinal(rank)} place`}</div>
+     <div class="result-pts">${m.score} ${Math.abs(m.score) > 1 ? 'pts' : 'pt'}</div>
+     <div class="stats">${stats.map(([i, l, v]) => `<div><b>${i} ${v}</b><small>${l}</small></div>`).join('')}</div>
      <p class="sub">Regarde le podium sur l’écran !</p>`
   );
+  if (fresh && rank === 1) party();
 }
 
 // ---------------------------------------------------------------- Barre de temps
 function tickLoop() {
   requestAnimationFrame(tickLoop);
-  const tl = document.getElementById('tl');
-  if (!tl || !S || !S.round) return;
+  if (!S || !S.round) return;
   const r = S.round;
-  const dt = performance.now() - receivedAt;
+  const dt = S.paused ? 0 : performance.now() - receivedAt;
+  const cd = document.getElementById('cd');
+  if (cd && S.phase === 'countdown') {
+    const n = String(Math.max(1, Math.ceil((r.phaseRemaining - dt) / 1000)));
+    if (cd.textContent !== n) cd.textContent = n;
+  }
+  const tl = document.getElementById('tl');
+  if (!tl) return;
   let frac;
   if (S.phase === 'answering') frac = Math.max(0, (r.answerRemaining - dt) / r.answerTime);
   else {

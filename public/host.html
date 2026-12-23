@@ -4,6 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Blind Test — Écran principal</title>
+  <meta name="theme-color" content="#07040f">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="preconnect" href="https://api.deezer.com">
   <link rel="stylesheet" href="/theme.css">
   <link rel="stylesheet" href="/host.css">
 </head>
@@ -15,7 +19,7 @@
   <!-- SALON -->
   <section id="lobby" class="screen">
     <div class="lobby-left">
-      <h1 class="logo"><span class="grad-text">BLIND</span><br>TEST</h1>
+      <h1 class="logo"><span class="grad-text">BLIND</span><br>TEST<span class="eq" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span></h1>
       <p class="tagline">Scanne pour jouer avec ton téléphone</p>
       <div class="qr-card glass">
         <div id="qr" class="qr"></div>
@@ -27,6 +31,7 @@
     </div>
 
     <div class="lobby-right glass">
+      <div class="lobby-scroll">
       <div class="prog-head">
         <h2>Programme de la soirée</h2>
         <button class="btn ghost small" id="rulesBtn">⚙️ Règles du jeu</button>
@@ -98,8 +103,12 @@
 
       <div class="rules" id="rules"></div>
 
-      <button id="startBtn" class="btn start">Lancer la partie ▶</button>
-      <div id="startError" class="start-error"></div>
+      </div>
+      <div class="start-bar">
+        <button id="startBtn" class="btn start">Lancer la partie ▶</button>
+        <div id="startHint" class="start-hint"></div>
+        <div id="startError" class="start-error"></div>
+      </div>
     </div>
   </section>
 
@@ -157,6 +166,7 @@
   <!-- FIN -->
   <section id="final" class="screen hidden">
     <h1 class="final-title"><span class="grad-text">Et le gagnant est…</span></h1>
+    <div id="awards" class="awards"></div>
     <div id="podium" class="podium"></div>
     <div id="finalRest" class="final-rest"></div>
     <div class="final-actions">
@@ -187,7 +197,7 @@
       <div class="buzz-sub">a buzzé ! <span class="mic">🎤</span></div>
       <div class="heard" id="buzzHeard">…</div>
       <div class="answer-bar"><i id="answerBar"></i></div>
-      <div class="buzz-keys"><kbd>V</kbd> valider &nbsp;·&nbsp; <kbd>X</kbd> refuser</div>
+      <div class="buzz-keys"><button id="okBtn">✅ Valider <kbd>V</kbd></button><button id="noBtn">✖ Refuser <kbd>X</kbd></button></div>
     </div>
   </div>
 
@@ -227,6 +237,26 @@
     </div>
   </div>
 
+  <div id="paused" class="overlay paused hidden">
+    <div class="paused-inner">
+      <div class="paused-icon">⏸</div>
+      <h2>En pause</h2>
+      <button class="btn" id="resumeBtn">▶ Reprendre</button>
+      <button class="btn ghost small" id="pauseQuit">Retour au salon</button>
+    </div>
+  </div>
+
+  <div id="phoneGate" class="overlay phone-gate hidden">
+    <h1 class="logo"><span class="grad-text">BLIND</span><br>TEST</h1>
+    <p>Pour jouer, entre le code affiché sur le grand écran</p>
+    <form id="gateForm">
+      <input id="gateCode" maxlength="4" placeholder="CODE" autocomplete="off" autocapitalize="characters" enterkeyhint="go">
+      <button class="btn" type="submit">Rejoindre</button>
+    </form>
+    <button class="btn ghost small" id="gateHost">Utiliser cet appareil comme grand écran</button>
+  </div>
+
+  <div id="reactions"></div>
   <canvas id="confetti" class="confetti"></canvas>
   <div id="toast" class="toast hidden"></div>
 

@@ -1,6 +1,20 @@
 // Écran principal (à afficher sur la télé).
-const socket = io();
 const $ = (id) => document.getElementById(id);
+// Quelqu'un a tapé l'adresse du site sur son téléphone : on lui propose d'abord de rejoindre avec le code
+const smallTouch = matchMedia('(max-width: 700px), (max-height: 500px)').matches && (navigator.maxTouchPoints > 0 || matchMedia('(pointer: coarse)').matches);
+const socket = io({ autoConnect: !smallTouch });
+if (smallTouch) {
+  $('phoneGate').classList.remove('hidden');
+  $('gateForm').onsubmit = (e) => {
+    e.preventDefault();
+    const code = $('gateCode').value.trim();
+    if (code.length === 4) location.href = `/play/${code.toUpperCase()}`;
+  };
+  $('gateHost').onclick = () => {
+    $('phoneGate').classList.add('hidden');
+    socket.connect();
+  };
+}
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 const load = (k) => { try { return JSON.parse(localStorage.getItem(k)); } catch (e) { return null; } };
@@ -102,6 +116,7 @@ let audio = null; // { el, gain, roundId, readySent }
 let overrideTimer = null;
 
 // ---------------------------------------------------------------- Connexion
+let hadRoom = false; // vrai après une coupure réseau (la page n'a pas été rechargée)
 socket.on('connect', () => {
   let creds = null;
   try { creds = JSON.parse(sessionStorage.getItem('bt:room')); } catch (e) {}
@@ -121,6 +136,8 @@ socket.on('connect', () => {
     if (rules) socket.emit('host:rules', rules);
     const played = load('bt:played');
     if (Array.isArray(played)) socket.emit('host:played', played);
+    if (hadRoom) socket.emit('host:pause', false, 'screen');
+    hadRoom = true;
   });
 });
 socket.on('join-info', showJoin);
@@ -255,25 +272,48 @@ function deezerApi(path) {
 // L'extrait de 30 s. D'abord directement chez Deezer depuis cet écran (comme un navigateur normal) :
 // le serveur du site partage son adresse avec d'autres sites et Deezer finit par le refuser.
 // Sinon, par le serveur du jeu.
+const extracts = new Map(); // identifiant Deezer -> extrait prêt à jouer
+async function prepare(data) {
+  const fallback = { start: 0, peak: null };
+  const x = await Promise.race([analyseExtract(data.slice(0)).catch(() => fallback), new Promise((res) => setTimeout(res, 4000, fallback))]);
+  return { data, ...x };
+}
+function extract(id) {
+  if (!extracts.has(id)) {
+    const p = (async () => {
+      const t = await deezerApi(`/track/${id}`);
+      if (!t.preview) throw new Error('pas d’extrait');
+      const r = await fetch(t.preview);
+      if (!r.ok) throw new Error(`extrait ${r.status}`);
+      return prepare(await r.arrayBuffer());
+    })();
+    p.catch(() => extracts.delete(id));
+    extracts.set(id, p);
+    while (extracts.size > 3) extracts.delete(extracts.keys().next().value);
+  }
+  return extracts.get(id);
+}
+const trackRefs = (roundId) =>
+  new Promise((res, rej) => {
+    socket.emit('host:track', roundId, res);
+    setTimeout(() => rej(new Error('pas de réponse')), 5000);
+  });
+// Pendant la réponse ou entre deux manches : on télécharge déjà la chanson suivante, elle partira sans attente
+function prepareNext() {
+  trackRefs(null)
+    .then(({ next }) => next && extract(next))
+    .catch(() => {});
+}
 async function fetchExtract(round) {
   try {
-    const { id } = await new Promise((res, rej) => {
-      socket.emit('host:track', round.id, res);
-      setTimeout(() => rej(new Error('pas de réponse')), 5000);
-    });
-    if (id) {
-      const t = await deezerApi(`/track/${id}`);
-      if (t.preview) {
-        const r = await fetch(t.preview);
-        if (r.ok) return await r.arrayBuffer();
-      }
-    }
+    const { id } = await trackRefs(round.id);
+    if (id) return await extract(id);
   } catch (e) {
     console.warn('Extrait direct impossible, essai par le serveur :', e.message);
   }
   const r = await fetch(round.audio);
   if (!r.ok) throw new Error(`extrait ${r.status}`);
-  return r.arrayBuffer();
+  return prepare(await r.arrayBuffer());
 }
 
 function loadRoundAudio(round) {
@@ -296,7 +336,6 @@ function loadRoundAudio(round) {
     a.readySent = true;
     socket.emit('host:ready', round.id);
   };
-  // Si l'analyse échoue ou traîne, on joue l'extrait depuis son début
   const place = (at) => {
     if (placed) return;
     placed = true;
@@ -310,25 +349,64 @@ function loadRoundAudio(round) {
   const tricky = S.settings.rules.tricky;
   const failed = () => audio === a && socket.emit('host:audioError', round.id);
   fetchExtract(round)
-    .then((data) => {
+    .then((x) => {
       if (audio !== a) return;
-      a.url = URL.createObjectURL(new Blob([data], { type: 'audio/mpeg' }));
+      a.url = URL.createObjectURL(new Blob([x.data], { type: 'audio/mpeg' }));
+      a.peak = x.peak;
       el.addEventListener('error', failed);
+      el.addEventListener('loadedmetadata', () => place(tricky ? x.start : 0), { once: true });
       el.src = a.url;
       el.load();
       setTimeout(() => place(0), 4000);
-      analyseExtract(data.slice(0))
-        .then((x) => {
-          a.peak = x.peak;
-          place(tricky ? x.start : 0);
-        })
-        .catch(() => place(0));
     })
     .catch((e) => {
       console.warn('Extrait introuvable :', e.message);
       failed();
     });
   audio = a;
+}
+
+// ---------------------------------------------------------------- Playlists Deezer lues par cet écran
+// Le serveur du site n'y arrive pas toujours : quand il échoue, l'écran va chercher la liste lui-même.
+const triedSources = new Set();
+function helpSources() {
+  for (const m of S.settings.manches) {
+    const { source, sourceInfo } = m;
+    const key = `${source.type}:${source.value}`;
+    if (!['link', 'search'].includes(source.type) || sourceInfo.status !== 'error' || triedSources.has(key)) continue;
+    triedSources.add(key);
+    sendPlaylist(source);
+  }
+}
+async function sendPlaylist({ type, value }) {
+  const send = (msg) => new Promise((res) => socket.emit('host:source', { type, value, ...msg }, res));
+  await send({ first: true, tracks: [] });
+  try {
+    let id = (value.match(/playlist\/(\d+)/) || value.match(/^(\d+)$/) || [])[1];
+    if (!id && type === 'search') {
+      const j = await deezerApi(`/search/playlist?q=${encodeURIComponent(value)}&limit=15`);
+      id = ((j.data || []).find((p) => p.nb_tracks >= 30) || {}).id;
+    }
+    if (!id) throw new Error(type === 'link' ? 'Colle le lien complet de la playlist (deezer.com/…/playlist/…)' : 'Aucune playlist trouvée pour cette recherche');
+    const meta = await deezerApi(`/playlist/${id}`);
+    for (let index = 0; index < 1200; index += 100) {
+      const page = await deezerApi(`/playlist/${id}/tracks?limit=100&index=${index}`);
+      const tracks = (page.data || []).filter((t) => t.preview && t.readable !== false).map((t) => ({
+        id: t.id,
+        title: t.title_short || t.title,
+        artist: t.artist && t.artist.name,
+        album: t.album && t.album.title,
+        cover: t.album && (t.album.cover_big || t.album.cover_medium),
+        preview: 1,
+        explicit: t.explicit_lyrics ? 1 : 0,
+      }));
+      for (let i = 0; i < tracks.length; i += 30) await send({ tracks: tracks.slice(i, i + 30) });
+      if (!page.next) break;
+    }
+    await send({ done: true, name: meta.title, picture: meta.picture_big || meta.picture_medium });
+  } catch (e) {
+    await send({ error: e.message });
+  }
 }
 
 function fadeTo(v, dur = 0.4) {
@@ -392,6 +470,10 @@ function syncAudio(prev) {
   const phase = S.phase;
   const r = S.round;
   if (r && ['loading', 'countdown', 'playing', 'answering', 'reveal'].includes(phase)) loadRoundAudio(r);
+  const entered = !prev || prev.phase !== phase;
+  if (entered && phase === 'reveal') setTimeout(prepareNext, 1200);
+  if (entered && phase === 'intermission') prepareNext();
+  if (S.paused) return pauseAudio();
   if (phase === 'playing' && r.running) playAudio(1);
   else if (phase === 'answering') pauseAudio();
   else if (phase === 'reveal') {
@@ -425,7 +507,8 @@ function render(prev) {
     show('game');
     renderGame(prev);
   }
-  $('countdown').classList.toggle('hidden', phase !== 'countdown');
+  $('countdown').classList.toggle('hidden', phase !== 'countdown' || S.paused);
+  $('paused').classList.toggle('hidden', !S.paused);
   render3D(prev);
   renderBuzz();
   if (phase !== 'playing') hideOverride();
@@ -523,25 +606,58 @@ function renderLobby() {
   const players = S.players;
   const needMic = ms.some((x) => x.mode === 'buzzer');
   $('playerCount').textContent = `${players.length} joueur${players.length > 1 ? 's' : ''}`;
-  $('lobbyPlayers').innerHTML = players.length
-    ? players
-        .map(
-          (p) => `<div class="lp ${p.connected ? '' : 'off'}">
-            <button class="kick" data-kick="${p.id}" title="Retirer">✕</button>
-            <div class="avatar" style="--c:${p.color}">${face(p)}</div><span>${esc(p.name)}</span>${
-              needMic && p.connected && !p.mic ? '<em class="mic-wait" title="Micro pas encore testé">🎤…</em>' : ''
-            }</div>`
-        )
-        .join('')
-    : '<div class="empty">En attente des joueurs…</div>';
+  renderLobbyPlayers(players, needMic);
   const noMic = needMic ? players.filter((p) => p.connected && !p.mic) : [];
   $('micWait').textContent = noMic.length ? `🎤 Test du micro pas encore fait : ${noMic.map((p) => p.name).join(', ')}` : '';
   $('micWait').classList.toggle('hidden', !noMic.length);
   const total = ms.reduce((n, x) => n + Math.min(x.rounds, x.sourceInfo.count || x.rounds), 0);
   $('startBtn').textContent = `Lancer la partie ▶  (${total} chanson${total > 1 ? 's' : ''})`;
-  $('startBtn').disabled = ms.some((x) => x.sourceInfo.status !== 'ready') || !players.some((p) => p.connected);
+  const waiting = ms.some((x) => x.sourceInfo.status !== 'ready');
+  const alone = !players.some((p) => p.connected);
+  $('startBtn').disabled = waiting || alone;
+  $('startError').textContent = '';
+  $('startHint').textContent = waiting ? '⏳ La musique se prépare…' : alone ? '📱 Scannez le QR code : il faut au moins un joueur' : '';
+  helpSources();
   if (!$('rulesModal').classList.contains('hidden')) renderRules();
 }
+
+// Seuls les nouveaux arrivants s'animent (et font « ding »)
+let knownPlayers = null;
+function renderLobbyPlayers(players, needMic) {
+  const box = $('lobbyPlayers');
+  // À partir de 12 joueurs, des pastilles plus petites pour que tout le monde tienne
+  box.classList.toggle('many', players.length > 12);
+  box.classList.toggle('crowd', players.length > 24);
+  if (knownPlayers && players.some((p) => !knownPlayers.has(p.id))) SFX.join();
+  knownPlayers = new Set(players.map((p) => p.id));
+  if (!players.length) {
+    box.innerHTML = '<div class="empty">En attente des joueurs…</div>';
+    return;
+  }
+  const empty = box.querySelector('.empty');
+  if (empty) empty.remove();
+  const old = new Map([...box.children].map((el) => [el.dataset.id, el]));
+  for (const p of players) {
+    let el = old.get(p.id);
+    if (!el) {
+      el = document.createElement('div');
+      el.dataset.id = p.id;
+      box.appendChild(el);
+    }
+    old.delete(p.id);
+    const html = `<button class="kick" data-kick="${p.id}" title="Retirer">✕</button>
+      <div class="avatar" style="--c:${p.color}">${face(p)}</div><span>${esc(p.name)}</span>${
+        needMic && p.connected && !p.mic ? '<em class="mic-wait" title="Micro pas encore testé">🎤…</em>' : ''
+      }`;
+    if (el.dataset.html !== html) {
+      el.dataset.html = html;
+      el.innerHTML = html;
+    }
+    el.className = `lp ${p.connected ? '' : 'off'}`;
+  }
+  old.forEach((el) => el.remove());
+}
+document.addEventListener('pointerdown', ensureAudioCtx, { once: true });
 
 const setManche = (patch) => socket.emit('host:manche', selM, patch);
 $('manches').onclick = (e) => {
@@ -625,6 +741,7 @@ $('customSource').onsubmit = (e) => {
   const v = $('customInput').value.trim();
   if (!v) return;
   const isLink = /^https?:\/\//.test(v) || /^\d+$/.test(v);
+  triedSources.delete(`${isLink ? 'link' : 'search'}:${v}`);
   setManche({ source: { type: isLink ? 'link' : 'search', value: v, label: isLink ? 'Playlist Deezer' : v } });
   $('customInput').value = '';
 };
@@ -897,6 +1014,12 @@ function renderScores(prev, box = $('scores')) {
   const sorted = [...S.players].sort((a, b) => b.score - a.score);
   const existing = new Map([...box.children].map((el) => [el.dataset.id, el]));
   const prevScores = new Map(prev ? prev.players.map((p) => [p.id, p.score]) : []);
+  // Beaucoup de joueurs : on resserre les lignes pour que tout le monde reste visible
+  const fs = parseFloat(getComputedStyle(box).fontSize) || 16;
+  const room = box.clientHeight || 38 * fs;
+  const row = Math.min(3.8 * fs, Math.max(1.9 * fs, room / Math.max(1, sorted.length)));
+  box.classList.toggle('tight', row < 3.1 * fs);
+  box.style.setProperty('--row', `${row * 0.9}px`);
   sorted.forEach((p, i) => {
     let el = existing.get(p.id);
     if (!el) {
@@ -906,9 +1029,13 @@ function renderScores(prev, box = $('scores')) {
       box.appendChild(el);
     }
     existing.delete(p.id);
-    const tag = p.locked ? '🔇' : p.found ? '✅' : p.answered && S.phase === 'playing' ? '☑️' : '';
-    el.innerHTML = `<span class="rank">${i + 1}</span><span class="avatar" style="--c:${p.color}">${face(p)}</span><span class="nm">${esc(p.name)}</span><span class="tag">${tag}</span><span class="pts">${p.score}</span>`;
-    el.style.transform = `translateY(${i * 3.8}em)`;
+    const tag = p.locked ? '🔇' : p.found ? '✅' : p.answered && S.phase === 'playing' ? '☑️' : p.streak >= 3 ? `<span class="streak">🔥${p.streak}</span>` : '';
+    const html = `<span class="rank">${i + 1}</span><span class="avatar" style="--c:${p.color}">${face(p)}</span><span class="nm">${esc(p.name)}</span><span class="tag">${tag}</span><span class="pts">${p.score}</span>`;
+    if (el.dataset.html !== html) {
+      el.dataset.html = html;
+      el.innerHTML = html;
+    }
+    el.style.transform = `translateY(${i * row}px)`;
     el.classList.toggle('locked', p.locked);
     el.classList.toggle('done', p.found || p.answered);
     el.classList.toggle('off', !p.connected);
@@ -916,18 +1043,56 @@ function renderScores(prev, box = $('scores')) {
       el.classList.remove('bump');
       void el.offsetWidth;
       el.classList.add('bump');
+      const plus = document.createElement('span');
+      plus.className = 'delta';
+      plus.textContent = `+${p.score - prevScores.get(p.id)}`;
+      plus.onanimationend = () => plus.remove();
+      el.appendChild(plus);
     }
   });
   existing.forEach((el) => el.remove());
 }
 
+const cmd = (act, label, key) => `<button data-cmd="${act}">${label}${key ? ` <kbd>${key}</kbd>` : ''}</button>`;
 function renderKeys() {
-  const k = [];
-  if (S.phase === 'reveal') k.push('<span><kbd>Espace</kbd> chanson suivante</span>', '<span><kbd>P</kbd> garder la réponse affichée</span>');
-  else k.push('<span><kbd>Espace</kbd> passer la chanson</span>');
-  k.push('<span><kbd>F</kbd> plein écran</span>', '<span><kbd>Échap</kbd> retour au salon (maintenir)</span>');
-  $('keys').innerHTML = k.join('');
+  const reveal = S.phase === 'reveal';
+  const html = [
+    reveal ? cmd('skip', '⏭ Chanson suivante', 'Espace') : cmd('skip', '⏭ Passer', 'Espace'),
+    reveal ? cmd('hold', '📌 Garder la réponse', 'P') : cmd('pause', '⏸ Pause', 'P'),
+    cmd('full', '⛶ Plein écran', 'F'),
+    cmd('quit', '✕ Quitter'),
+  ].join('');
+  // On ne réécrit que si ça change, sinon un clic peut tomber sur un bouton qui vient d'être remplacé
+  if ($('keys').dataset.html !== html) {
+    $('keys').dataset.html = html;
+    $('keys').innerHTML = html;
+  }
 }
+function fullscreen() {
+  if (document.fullscreenElement) document.exitFullscreen();
+  else document.documentElement.requestFullscreen().catch(() => {});
+}
+const COMMANDS = {
+  skip: () => socket.emit('host:skip'),
+  hold: () => socket.emit('host:hold'),
+  pause: () => socket.emit('host:togglePause'),
+  full: fullscreen,
+  quit: () => confirm('Arrêter la partie et revenir au salon ?') && socket.emit('host:lobby'),
+};
+$('keys').onclick = (e) => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  ensureAudioCtx();
+  b.blur();
+  COMMANDS[b.dataset.cmd]();
+};
+$('resumeBtn').onclick = () => {
+  ensureAudioCtx();
+  socket.emit('host:pause', false);
+};
+$('pauseQuit').onclick = () => COMMANDS.quit();
+$('okBtn').onclick = () => socket.emit('host:judge', true);
+$('noBtn').onclick = () => socket.emit('host:judge', false);
 
 // ----- Buzz
 function renderBuzz() {
@@ -956,16 +1121,33 @@ function renderFinal() {
     .map(
       (p, i) => `<div class="pod p${i + 1}">
         <div class="avatar" style="--c:${p.color}">${face(p)}</div>
-        <div class="nm">${esc(p.name)}</div><div class="pts">${p.score} pts</div>
+        <div class="nm">${esc(p.name)}</div><div class="pts">${p.score} ${Math.abs(p.score) > 1 ? 'pts' : 'pt'}</div>
         <div class="block">${i + 1}</div></div>`
     )
     .join('');
+  renderAwards();
   const shown = s3 ? 12 : 3;
   $('finalRest').innerHTML = sorted
     .slice(shown)
-    .map((p, i) => `<span>${i + 1 + shown}. ${faceInl(p)} ${esc(p.name)} — ${p.score} pts</span>`)
+    .map((p, i) => `<span>${i + 1 + shown}. ${faceInl(p)} ${esc(p.name)} — ${p.score} ${Math.abs(p.score) > 1 ? 'pts' : 'pt'}</span>`)
     .join('');
 }
+// Trophées de la partie
+function renderAwards() {
+  const best = (key, better) => S.players.filter((p) => p[key] != null && p[key] > 0).sort((a, b) => better(a[key], b[key]))[0];
+  const fast = best('fastest', (a, b) => a - b);
+  const serie = best('bestStreak', (a, b) => b - a);
+  const good = best('good', (a, b) => b - a);
+  const list = [
+    fast && ['⚡', 'Le plus rapide', fast, `${(fast.fastest / 1000).toFixed(1).replace('.', ',')} s`],
+    serie && serie.bestStreak >= 2 && ['🔥', 'La plus belle série', serie, `${serie.bestStreak} d’affilée`],
+    good && ['🎯', 'Le plus de bonnes réponses', good, `${good.good}`],
+  ].filter(Boolean);
+  $('awards').innerHTML = list
+    .map(([icon, label, p, value], i) => `<div class="award" style="--d:${2.5 + i * 0.7}s;--c:${p.color}"><b>${icon}</b><div><small>${label}</small>${faceInl(p)} ${esc(p.name)} <em>${value}</em></div></div>`)
+    .join('');
+}
+
 // Corriger un score à la main (clic sur les points)
 for (const id of ['scores', 'interScores']) {
   $(id).addEventListener('click', (e) => {
@@ -984,9 +1166,27 @@ $('againBtn').onclick = () => {
 $('lobbyBtn').onclick = () => socket.emit('host:lobby');
 
 // ---------------------------------------------------------------- Effets
+// Émoji lancé depuis un téléphone : il monte sur l'écran avec le prénom
+function floatReaction(e) {
+  const box = $('reactions');
+  if (box.children.length > 40) return;
+  const p = player(e.playerId);
+  const el = document.createElement('div');
+  el.className = 'react';
+  el.style.left = `${6 + Math.random() * 82}%`;
+  el.style.setProperty('--x', `${(Math.random() - 0.5) * 10}vw`);
+  el.style.setProperty('--c', p.color);
+  el.innerHTML = `<b>${esc(e.emoji)}</b><span>${esc(p.name)}</span>`;
+  el.onanimationend = () => el.remove();
+  box.appendChild(el);
+}
+
 function onFx(e) {
   if (!S) return;
   switch (e.type) {
+    case 'react':
+      floatReaction(e);
+      break;
     case 'buzz':
       SFX.buzz();
       break;
@@ -1149,16 +1349,14 @@ let escDown = 0;
 document.addEventListener('keydown', (e) => {
   if (e.target.tagName === 'INPUT') return;
   const k = e.key.toLowerCase();
-  if (k === 'f') {
-    if (document.fullscreenElement) document.exitFullscreen();
-    else document.documentElement.requestFullscreen().catch(() => {});
-  } else if (k === ' ' && S && S.phase !== 'lobby' && S.phase !== 'final' && $('rulesModal').classList.contains('hidden')) {
+  if (k === 'f') fullscreen();
+  else if (k === ' ' && S && S.phase !== 'lobby' && S.phase !== 'final' && $('rulesModal').classList.contains('hidden')) {
     e.preventDefault();
-    socket.emit('host:skip');
+    if (!e.repeat) socket.emit('host:skip');
   } else if (k === 'v' && S && S.phase === 'answering') socket.emit('host:judge', true);
   else if (k === 'x' && S && S.phase === 'answering') socket.emit('host:judge', false);
   else if (k === 'a' && !$('override').classList.contains('hidden')) $('overrideBtn').click();
-  else if (k === 'p' && S && (S.phase === 'reveal' || S.phase === 'intermission')) socket.emit('host:hold');
+  else if (k === 'p' && !e.repeat && S && S.phase !== 'lobby' && S.phase !== 'final') socket.emit(!S.paused && (S.phase === 'reveal' || S.phase === 'intermission') ? 'host:hold' : 'host:togglePause');
   else if (k === 'escape' && !e.repeat) escDown = Date.now();
 });
 document.addEventListener('keyup', (e) => {
@@ -1175,13 +1373,13 @@ function frame() {
   requestAnimationFrame(frame);
   if (S && S.phase === 'intermission') {
     const left = S.intermissionRemaining;
-    $('interCount').textContent = left == null ? '⏸ En pause' : `Ça commence dans ${Math.max(1, Math.ceil((left - (performance.now() - receivedAt)) / 1000))} s…`;
+    $('interCount').textContent = left == null || S.paused ? '⏸ En pause' : `Ça commence dans ${Math.max(1, Math.ceil((left - (performance.now() - receivedAt)) / 1000))} s…`;
   }
   // Fin de partie : il n'y a plus de chanson, mais l'escalier en 3D continue de bouger
   if (S && !S.round && s3 && document.body.classList.contains('three')) s3.tick(performance.now(), null, null);
   if (!S || !S.round) return;
   const r = S.round;
-  const dt = performance.now() - receivedAt;
+  const dt = S.paused ? 0 : performance.now() - receivedAt;
 
   // Minuteur
   const elapsed = Math.min(r.duration, r.elapsed + (r.running && S.phase === 'playing' ? dt : 0));

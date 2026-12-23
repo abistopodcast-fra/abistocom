@@ -150,6 +150,7 @@ io.on('connection', (socket) => {
     if (isHost && room) {
       room.hosts--;
       room.hostLeftAt = Date.now();
+      if (!room.hosts && rooms.has(room.code)) room.game.setPaused(true, 'screen');
     }
   });
 });
