@@ -262,7 +262,7 @@ function frameOf() {
   const full = Math.max(Math.tan(.36), Math.tan(.56) / (W / H));
   if (area && (scene === 0 || (scene === 2 && side))) { const r = area.getBoundingClientRect(); if (r.width) return [(r.left + r.width / 2) / W * 2 - 1, 1 - (r.top + r.height / 2) / H * 2, (scene ? 6 / 8.4 : 7.5 / 10) * H / 2 / Math.min(r.width * (scene ? 1.04 : 1), H * .86)]; }
   if (scene === 1) return [0, -.3, full * 1.1];
-  if (scene === 3 && steps.final) return [0, -.06, full * 1.16];
+  if (scene === 3 && steps.final) return [0, -.08, full];
   return [0, 0, full];
 }
 function camera() {
@@ -274,7 +274,7 @@ function camera() {
   const n = steps.length - 1, A = stepAt(0), f = n ? clamp((t - .5) / A) : 1;
   if (t < A + .8) return [[mix(stepX(n) + 1.9, stepX(0) + 1.6, f), mix(stepH(n) + 1.6, stepH(0) + 1.7, f), 6.8], [mix(stepX(n) - .2, stepX(0) + .6, f), mix(stepH(n) + .7, stepH(0) + .7, f), 0]];
   if (t < A + 2.5) return [[stepX(0) + 1.1, stepH(0) + 1.15, 4.8], [stepX(0) + .1, stepH(0) + .85, 0]];
-  const tall = stepH(0) + (steps.final ? 2.3 : 3), wide = (n + 1) * stepW() + 1.4, D = Math.max(tall / 2, wide / 2 / (W / H), 1.9) / cam.v[2] * 1.06 + .6;
+  const tall = stepH(0) + (steps.final ? 2.3 : 3), wide = (n + 1) * stepW() + 1.4, D = Math.max(tall / 2, wide / 2 / (W / H), 1.9) / cam.v[2] * (steps.final ? 1.45 : 1.06) + .6;
   return [[calm ? 0 : Math.sin((t - A) * .35) * 1.6, tall * .6 + 1, D], [0, tall * .47, 0]];
 }
 function update(dt) {

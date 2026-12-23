@@ -181,8 +181,7 @@ function ensureAudioCtx() {
 // L'extrait de Deezer (30 s) est pris dans la chanson, souvent sans l'intro. On l'analyse pour trouver :
 // - start : les 8 secondes les plus discrètes (peu de son, peu de voix) → début du jeu, plus difficile
 // - peak : les 12 secondes les plus fortes → au moment de la réponse
-async function analyseExtract(url) {
-  const data = await (await fetch(url)).arrayBuffer();
+async function analyseExtract(data) {
   const rate = 22050;
   const Off = window.OfflineAudioContext || window.webkitOfflineAudioContext;
   const buf = await new Off(1, rate, rate).decodeAudioData(data);
@@ -236,11 +235,51 @@ async function analyseExtract(url) {
   return { start, peak };
 }
 
+// Demande à l'API Deezer depuis ce navigateur (Deezer ne permet pas fetch, mais permet ce « JSONP »)
+function deezerApi(path) {
+  return new Promise((resolve, reject) => {
+    const cb = `dz${Date.now()}${Math.floor(Math.random() * 1e6)}`;
+    const s = document.createElement('script');
+    const end = () => {
+      delete window[cb];
+      s.remove();
+      clearTimeout(t);
+    };
+    const t = setTimeout(() => (end(), reject(new Error('Deezer ne répond pas'))), 4000);
+    window[cb] = (j) => (end(), j && j.error ? reject(new Error(j.error.message)) : resolve(j));
+    s.onerror = () => (end(), reject(new Error('Deezer injoignable')));
+    s.src = `https://api.deezer.com${path}${path.includes('?') ? '&' : '?'}output=jsonp&callback=${cb}`;
+    document.head.appendChild(s);
+  });
+}
+// L'extrait de 30 s. D'abord directement chez Deezer depuis cet écran (comme un navigateur normal) :
+// le serveur du site partage son adresse avec d'autres sites et Deezer finit par le refuser.
+// Sinon, par le serveur du jeu.
+async function fetchExtract(round) {
+  try {
+    const { id } = await new Promise((res, rej) => {
+      socket.emit('host:track', round.id, res);
+      setTimeout(() => rej(new Error('pas de réponse')), 5000);
+    });
+    if (id) {
+      const t = await deezerApi(`/track/${id}`);
+      if (t.preview) {
+        const r = await fetch(t.preview);
+        if (r.ok) return await r.arrayBuffer();
+      }
+    }
+  } catch (e) {
+    console.warn('Extrait direct impossible, essai par le serveur :', e.message);
+  }
+  const r = await fetch(round.audio);
+  if (!r.ok) throw new Error(`extrait ${r.status}`);
+  return r.arrayBuffer();
+}
+
 function loadRoundAudio(round) {
   if (audio && audio.roundId === round.id) return;
   stopAudio();
   const el = new Audio();
-  el.src = round.audio;
   el.loop = true;
   el.preload = 'auto';
   const a = { el, roundId: round.id, readySent: false, gain: null, peak: null };
@@ -269,15 +308,26 @@ function loadRoundAudio(round) {
     ready();
   });
   const tricky = S.settings.rules.tricky;
-  analyseExtract(round.audio)
-    .then((x) => {
-      a.peak = x.peak;
-      place(tricky ? x.start : 0);
+  const failed = () => audio === a && socket.emit('host:audioError', round.id);
+  fetchExtract(round)
+    .then((data) => {
+      if (audio !== a) return;
+      a.url = URL.createObjectURL(new Blob([data], { type: 'audio/mpeg' }));
+      el.addEventListener('error', failed);
+      el.src = a.url;
+      el.load();
+      setTimeout(() => place(0), 4000);
+      analyseExtract(data.slice(0))
+        .then((x) => {
+          a.peak = x.peak;
+          place(tricky ? x.start : 0);
+        })
+        .catch(() => place(0));
     })
-    .catch(() => place(0));
-  setTimeout(() => place(0), 4000);
-  el.addEventListener('error', () => socket.emit('host:audioError', round.id));
-  el.load();
+    .catch((e) => {
+      console.warn('Extrait introuvable :', e.message);
+      failed();
+    });
   audio = a;
 }
 
@@ -309,12 +359,14 @@ function pauseAudio() {
 
 function stopAudio() {
   if (!audio) return;
+  const a = audio;
   const el = audio.el;
   fadeTo(0, 0.6);
   setTimeout(() => {
     el.pause();
     el.removeAttribute('src');
     el.load();
+    if (a.url) URL.revokeObjectURL(a.url);
   }, 650);
   audio = null;
 }
@@ -1023,17 +1075,18 @@ function showHero() {
 }
 // Tous ceux qui ont trouvé, du moins rapide au plus rapide, qui arrive en dernier avec sa couronne
 let rankTimers = [];
-function showRanks() {
+function showRanks(seconds) {
   const r = S.round;
   const res = r.reveal.results;
   const n = res.length;
+  const stay = seconds ? Math.max(1500, seconds * 1000 - Math.min(450, 2600 / n) * n - 300) : 4200;
   const gap = Math.min(450, 2600 / n);
   const slowest = Math.max(...res.map((x) => x.time), 1);
   const sec = (t) => (t / 1000).toFixed(1).replace('.', ',');
   const box = $('rankShow');
   box.style.setProperty('--c', player(res[0].playerId).color);
   $('rankHead').innerHTML = `${r.reveal.cover ? `<img src="${esc(r.reveal.cover)}" alt="">` : ''}<div><b>${esc(r.reveal.title)}</b><span>${esc(r.reveal.artist)}</span></div>`;
-  $('rankTitle').textContent = `${n} bonnes réponses !`;
+  $('rankTitle').textContent = n > 1 ? `${n} bonnes réponses !` : 'Bonne réponse !';
   const list = $('rankList');
   list.style.setProperty('--rows', n > 14 ? Math.ceil(n / 3) : n > 7 ? Math.ceil(n / 2) : n);
   list.classList.toggle('dense', n > 7);
@@ -1053,8 +1106,8 @@ function showRanks() {
       SFX.correct();
       confetti(260);
     }, (n - 1) * gap + 250),
-    setTimeout(() => box.classList.add('out'), n * gap + 4200),
-    setTimeout(() => box.classList.add('hidden'), n * gap + 4700)
+    setTimeout(() => box.classList.add('out'), n * gap + stay),
+    setTimeout(() => box.classList.add('hidden'), n * gap + stay + 500)
   );
 }
 function hideHero() {
@@ -1124,6 +1177,8 @@ function frame() {
     const left = S.intermissionRemaining;
     $('interCount').textContent = left == null ? '⏸ En pause' : `Ça commence dans ${Math.max(1, Math.ceil((left - (performance.now() - receivedAt)) / 1000))} s…`;
   }
+  // Fin de partie : il n'y a plus de chanson, mais l'escalier en 3D continue de bouger
+  if (S && !S.round && s3 && document.body.classList.contains('three')) s3.tick(performance.now(), null, null);
   if (!S || !S.round) return;
   const r = S.round;
   const dt = performance.now() - receivedAt;
@@ -1274,9 +1329,10 @@ function render3D() {
 // La réponse sur le disque, puis l'escalier de ceux qui ont trouvé, puis les détails jusqu'à la chanson suivante
 function reveal3D(v) {
   const res = v.results;
-  const total = S.settings.rules.autoNext ? S.settings.rules.revealTime : 14;
-  const first = Math.min(3.7, total * 0.4);
-  const room = total - first - Math.min(2.6, total * 0.18);
+  // Avec 25 s : 5 s de disque, 7 s de classement, puis la musique continue avec les détails
+  const total = S.settings.rules.autoNext ? S.settings.rules.revealTime : 25;
+  const first = Math.min(5, Math.max(3, total * 0.25));
+  const room = Math.min(7, total - first - 2);
   s3.answer({
     title: v.title,
     artist: v.artist,
@@ -1289,13 +1345,10 @@ function reveal3D(v) {
     document.body.classList.remove('cinema');
     s3.aside($('discWrap'));
   };
-  if (!res.length || room < 3) return later3(first, details);
-  later3(first, () => {
-    const list = res.map((x) => ({ player: for3D(player(x.playerId)), points: `+${x.points}`, sub: x.time != null ? `${(x.time / 1000).toFixed(1).replace('.', ',')} s` : '' }));
-    const { lands, end } = s3.stairs(list, { seconds: room, gesture: SCREEN.gesture === 'rude' });
-    sounds3D(lands);
-    later3(Math.min(end, room), details);
-  });
+  // Classement de rapidité tout simple (l'escalier en 3D est gardé pour la fin de partie)
+  if (!res.length || room < 2.5) return later3(first, details);
+  later3(first, () => showRanks(room));
+  later3(first + room + 0.3, details);
 }
 function sounds3D(lands) {
   lands.forEach((at, i) => later3(at, () => (i ? SFX.step(lands.length - 1 - i, lands.length) : SFX.correct())));
