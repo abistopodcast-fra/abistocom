@@ -27,6 +27,7 @@
       </div>
       <div class="players-head"><span id="playerCount">0 joueur</span></div>
       <div id="lobbyPlayers" class="lobby-players"></div>
+      <div class="team-cols lobby-teams hidden" id="lobbyTeams"></div>
       <p id="micWait" class="mic-wait-line hidden"></p>
     </div>
 
@@ -35,6 +36,15 @@
       <div class="prog-head">
         <h2>Programme de la soirée</h2>
         <button class="btn ghost small" id="rulesBtn">⚙️ Règles du jeu</button>
+      </div>
+      <div class="team-pick">
+        <span>Qui joue contre qui ?</span>
+        <div class="seg" id="teamSeg">
+          <button data-n="0">Chacun pour soi</button>
+          <button data-n="2">2 équipes</button>
+          <button data-n="3">3 équipes</button>
+          <button data-n="4">4 équipes</button>
+        </div>
       </div>
       <div class="manches" id="manches"></div>
 
@@ -105,6 +115,7 @@
 
       </div>
       <div class="start-bar">
+        <button id="redrawBtn" class="btn ghost small redraw hidden">🎡 Relancer la roue des équipes</button>
         <button id="startBtn" class="btn start">Lancer la partie ▶</button>
         <div id="startHint" class="start-hint"></div>
         <div id="startError" class="start-error"></div>
@@ -165,7 +176,7 @@
 
   <!-- FIN -->
   <section id="final" class="screen hidden">
-    <h1 class="final-title"><span class="grad-text">Et le gagnant est…</span></h1>
+    <h1 class="final-title"><span class="grad-text" id="finalTitle">Et le gagnant est…</span></h1>
     <div id="awards" class="awards"></div>
     <div id="podium" class="podium"></div>
     <div id="finalRest" class="final-rest"></div>
@@ -194,6 +205,7 @@
     <div class="buzz-inner">
       <div class="avatar buzz-avatar" id="buzzAvatar"></div>
       <div class="buzz-name" id="buzzName"></div>
+      <div class="buzz-team hidden" id="buzzTeam"></div>
       <div class="buzz-sub">a buzzé ! <span class="mic">🎤</span></div>
       <div class="heard" id="buzzHeard">…</div>
       <div class="answer-bar"><i id="answerBar"></i></div>
@@ -237,6 +249,23 @@
     </div>
   </div>
 
+  <div id="wheel" class="overlay wheel hidden">
+    <div class="wheel-left">
+      <h2 id="wheelTitle"></h2>
+      <div class="wheel-box"><div class="wheel-pointer"></div><canvas id="wheelCanvas" width="900" height="900"></canvas></div>
+      <div class="wheel-name" id="wheelName"></div>
+    </div>
+    <div class="wheel-right">
+      <div class="team-cols" id="wheelTeams"></div>
+      <div class="wheel-actions">
+        <button class="btn" id="wheelStart">Lancer la partie ▶</button>
+        <button class="btn ghost small" id="wheelAgain">🔁 Relancer la roue</button>
+        <button class="btn ghost small" id="wheelSkip">⏭ Tout tirer d’un coup</button>
+        <button class="btn ghost small" id="wheelClose">Retour au salon</button>
+      </div>
+    </div>
+  </div>
+
   <div id="paused" class="overlay paused hidden">
     <div class="paused-inner">
       <div class="paused-icon">⏸</div>
@@ -265,5 +294,6 @@
   <script src="/sfx.js"></script>
   <script src="/scene3d.js"></script>
   <script src="/host.js"></script>
+  <script src="/teams.js"></script>
 </body>
 </html>

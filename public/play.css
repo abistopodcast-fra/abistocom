@@ -169,3 +169,8 @@ body.has-react .offline { bottom: 90px; }
 .paused-box div { font-size: 70px; }
 .paused-box b { font-family: var(--display); font-size: 34px; }
 .paused-box span { color: var(--muted); font-weight: 700; }
+
+/* Mon équipe */
+.team-card { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 12px 26px; border-radius: 20px; background: color-mix(in srgb, var(--t) 22%, rgba(16, 10, 30, 0.7)); border: 2px solid var(--t); animation: pop 0.5s cubic-bezier(.2,1.5,.4,1) backwards; }
+.team-card small { font-weight: 700; color: var(--muted); }
+.team-card b { font-family: var(--display); font-size: 24px; color: var(--t); }

@@ -136,6 +136,8 @@ socket.on('connect', () => {
     if (rules) socket.emit('host:rules', rules);
     const played = load('bt:played');
     if (Array.isArray(played)) socket.emit('host:played', played);
+    const teams = load('bt:teams');
+    if (teams) socket.emit('host:teams', teams);
     if (hadRoom) socket.emit('host:pause', false, 'screen');
     hadRoom = true;
   });
@@ -507,6 +509,7 @@ function render(prev) {
     show('game');
     renderGame(prev);
   }
+  if (typeof renderWheel === 'function') renderWheel();
   $('countdown').classList.toggle('hidden', phase !== 'countdown' || S.paused);
   $('paused').classList.toggle('hidden', !S.paused);
   render3D(prev);
@@ -540,7 +543,7 @@ function rulesText(m, R) {
   return {
     buzzer: () => `Le premier qui buzze coupe la musique et dit sa réponse dans son téléphone (${R.answerTime} s). Il faut trouver <b>${t}</b>.<br>
       ${scoreText('buzzer', R, flat(R.buzzerBeforeHint, R.buzzerAfterHint))}${hint}.<br>
-      Erreur : ${R.wrongPenalty ? `<b>−${R.wrongPenalty}</b>, ` : ''}la musique reprend${R.lockAfterWrong ? ' et il ne peut plus buzzer sur cette chanson' : ''}.`,
+      Erreur : ${R.wrongPenalty ? `<b>−${R.wrongPenalty}</b>, ` : ''}la musique reprend${R.lockAfterWrong ? (S.settings.teams ? ' et toute son équipe attend la chanson suivante' : ' et il ne peut plus buzzer sur cette chanson') : ''}.`,
     qcm: () => `${m.choices} propositions sur les téléphones (${R.qcmTime} s max), une seule réponse chacun${R.qcmWait ? `, après <b>${R.qcmWait} s d’écoute</b>` : ''}. Il faut trouver <b>${t}</b>.<br>
       ${scoreText('qcm', R, pts(R.qcmCorrect))}.${R.qcmWrongPenalty ? ` Erreur : <b>−${R.qcmWrongPenalty}</b>.` : ''}`,
     ecrit: () => `Chacun tape sa réponse sur son téléphone, ${R.typedMaxTries ? `${R.typedMaxTries} essai${R.typedMaxTries > 1 ? 's' : ''} max` : 'autant d’essais qu’il veut'}. Il faut trouver <b>${t}</b>.<br>
@@ -605,18 +608,39 @@ function renderLobby() {
 
   const players = S.players;
   const needMic = ms.some((x) => x.mode === 'buzzer');
+  const T = S.teams;
   $('playerCount').textContent = `${players.length} joueur${players.length > 1 ? 's' : ''}`;
+  document.querySelectorAll('#teamSeg button').forEach((b) => b.classList.toggle('on', Number(b.dataset.n) === S.settings.teams));
   renderLobbyPlayers(players, needMic);
+  // Équipes tirées : la liste des joueurs laisse la place aux colonnes
+  const byTeam = !!(T && T.ready);
+  $('lobbyPlayers').classList.toggle('hidden', byTeam);
+  $('lobbyTeams').classList.toggle('hidden', !byTeam);
+  if (byTeam) {
+    const cols = teamColumns(T);
+    if ($('lobbyTeams').dataset.html !== cols) {
+      $('lobbyTeams').dataset.html = cols;
+      $('lobbyTeams').innerHTML = cols;
+    }
+  }
+  $('redrawBtn').classList.toggle('hidden', !byTeam);
   const noMic = needMic ? players.filter((p) => p.connected && !p.mic) : [];
   $('micWait').textContent = noMic.length ? `🎤 Test du micro pas encore fait : ${noMic.map((p) => p.name).join(', ')}` : '';
   $('micWait').classList.toggle('hidden', !noMic.length);
   const total = ms.reduce((n, x) => n + Math.min(x.rounds, x.sourceInfo.count || x.rounds), 0);
   $('startBtn').textContent = `Lancer la partie ▶  (${total} chanson${total > 1 ? 's' : ''})`;
   const waiting = ms.some((x) => x.sourceInfo.status !== 'ready');
-  const alone = !players.some((p) => p.connected);
-  $('startBtn').disabled = waiting || alone;
+  const here = players.filter((p) => p.connected).length;
+  const alone = !here;
+  const needDraw = !!T && !T.ready;
+  if (needDraw) $('startBtn').textContent = T.drawing ? '🎡 Tirage en cours…' : '🎡 Tirer les équipes au sort';
+  $('startBtn').dataset.draw = needDraw ? '1' : '';
+  // La roue n'a pas besoin que la musique soit prête
+  $('startBtn').disabled = needDraw ? here < T.count : waiting || alone;
   $('startError').textContent = '';
-  $('startHint').textContent = waiting ? '⏳ La musique se prépare…' : alone ? '📱 Scannez le QR code : il faut au moins un joueur' : '';
+  $('startHint').textContent = needDraw
+    ? here < T.count ? `📱 Il faut au moins ${T.count} joueurs pour faire ${T.count} équipes` : 'Attendez que tout le monde soit là, puis faites tourner la roue'
+    : waiting ? '⏳ La musique se prépare…' : alone ? '📱 Scannez le QR code : il faut au moins un joueur' : '';
   helpSources();
   if (!$('rulesModal').classList.contains('hidden')) renderRules();
 }
@@ -749,7 +773,19 @@ $('lobbyPlayers').onclick = (e) => {
   const b = e.target.closest('[data-kick]');
   if (b) socket.emit('host:kick', b.dataset.kick);
 };
+$('teamSeg').onclick = (e) => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  save('bt:teams', Number(b.dataset.n));
+  socket.emit('host:teams', Number(b.dataset.n));
+};
+$('lobbyTeams').onclick = (e) => {
+  const b = e.target.closest('[data-kick]');
+  if (b) socket.emit('host:kick', b.dataset.kick);
+};
+$('redrawBtn').onclick = () => startDraw();
 $('startBtn').onclick = () => {
+  if ($('startBtn').dataset.draw) return startDraw();
   ensureAudioCtx();
   $('startError').textContent = '';
   socket.emit('host:start', (r) => {
@@ -788,6 +824,9 @@ const RULE_GROUPS = [
     ['qcmWait', 'Écoute avant de répondre (s)'],
   ]).map((x) => (x[0] === 'qcmScoring' ? [x[0], x[1], QCM_SCORING] : x))],
   ['⌨️ Écrit', 'ecrit', scoringRows('typed', [['typedBeforeHint', 'Points avant l’indice', null], ['typedAfterHint', 'Points après l’indice', null]], [['typedMaxTries', 'Essais max (0 = illimité)']])],
+  ['🎡 Équipes', '', [
+    ['teamBalance', 'Équipes inégales : compenser'],
+  ]],
   ['⏱️ Temps & indice', '', [
     ['hintEnabled', 'Indice (propositions)'],
     ['hintDelay', 'Indice au bout de (s)'],
@@ -919,7 +958,9 @@ function renderGame(prev) {
   else if (S.phase === 'playing' || S.phase === 'answering') {
     if (s.mode === 'buzzer') {
       const locked = S.players.filter((p) => p.locked).length;
-      status = `Buzzez dès que vous savez !<small>${R.buzzerScoring === 'speed' ? 'Plus c’est rapide, plus ça rapporte' : r.hintShown ? `Indice affiché : ${pt(R.buzzerAfterHint)}` : `Bonne réponse : ${pt(R.buzzerBeforeHint)}`}${locked ? ` · ${locked} éliminé${locked > 1 ? 's' : ''} sur cette chanson` : ''}</small>`;
+      const out = (teamRanking() || []).filter((t) => S.players.some((p) => p.team === t.index && p.locked));
+      const outText = out.length ? ` · ${out.map((t) => `${t.icon} ${teamName(t)}`).join(', ')} : raté` : locked ? ` · ${locked} éliminé${locked > 1 ? 's' : ''} sur cette chanson` : '';
+      status = `Buzzez dès que vous savez !<small>${R.buzzerScoring === 'speed' ? 'Plus c’est rapide, plus ça rapporte' : r.hintShown ? `Indice affiché : ${pt(R.buzzerAfterHint)}` : `Bonne réponse : ${pt(R.buzzerBeforeHint)}`}${outText}</small>`;
     } else if (s.mode === 'ecrit') {
       const n = S.players.filter((p) => p.found).length;
       status = `Tapez votre réponse !<small>${n} / ${cp.length} ont trouvé${R.typedScoring === 'first' ? ' · seul le premier marque' : ['podium', 'speed'].includes(R.typedScoring) ? ' · les plus rapides marquent plus' : r.hintShown ? ` · indice affiché : ${pt(R.typedAfterHint)}` : ''}</small>`;
@@ -1010,10 +1051,19 @@ function penChips(list) {
   return `<div class="r-results">${list.map((x) => `<span class="r-chip pen"><span class="avatar" style="--c:${player(x.playerId).color}">${face(player(x.playerId))}</span>${esc(player(x.playerId).name)} <em>${x.points}</em></span>`).join('')}</div>`;
 }
 
+// Classement des équipes, du meilleur au moins bon score
+const teamRanking = () => (S.teams && S.teams.ready ? [...S.teams.list].filter((t) => t.members.length).sort((a, b) => b.score - a.score) : null);
+const teamOf = (p) => (S.teams && p.team != null ? S.teams.list[p.team] : null);
+
 function renderScores(prev, box = $('scores')) {
-  const sorted = [...S.players].sort((a, b) => b.score - a.score);
+  const byScore = [...S.players].sort((a, b) => b.score - a.score);
+  const ranking = teamRanking();
+  const sorted = ranking
+    ? ranking.flatMap((t, i) => [{ id: `team${t.index}`, head: t, place: i + 1, score: t.score }, ...byScore.filter((p) => p.team === t.index)])
+    : byScore;
   const existing = new Map([...box.children].map((el) => [el.dataset.id, el]));
   const prevScores = new Map(prev ? prev.players.map((p) => [p.id, p.score]) : []);
+  if (prev && prev.teams) for (const t of prev.teams.list) prevScores.set(`team${t.index}`, t.score);
   // Beaucoup de joueurs : on resserre les lignes pour que tout le monde reste visible
   const fs = parseFloat(getComputedStyle(box).fontSize) || 16;
   const room = box.clientHeight || 38 * fs;
@@ -1022,6 +1072,10 @@ function renderScores(prev, box = $('scores')) {
   box.style.setProperty('--row', `${row * 0.9}px`);
   sorted.forEach((p, i) => {
     let el = existing.get(p.id);
+    if (el && !!p.head !== el.classList.contains('team')) {
+      el.remove();
+      el = null;
+    }
     if (!el) {
       el = document.createElement('div');
       el.className = 'sc';
@@ -1029,16 +1083,23 @@ function renderScores(prev, box = $('scores')) {
       box.appendChild(el);
     }
     existing.delete(p.id);
-    const tag = p.locked ? '🔇' : p.found ? '✅' : p.answered && S.phase === 'playing' ? '☑️' : p.streak >= 3 ? `<span class="streak">🔥${p.streak}</span>` : '';
-    const html = `<span class="rank">${i + 1}</span><span class="avatar" style="--c:${p.color}">${face(p)}</span><span class="nm">${esc(p.name)}</span><span class="tag">${tag}</span><span class="pts">${p.score}</span>`;
+    const tag = p.head ? '' : p.locked ? '🔇' : p.found ? '✅' : p.answered && S.phase === 'playing' ? '☑️' : p.streak >= 3 ? `<span class="streak">🔥${p.streak}</span>` : '';
+    const html = p.head
+      ? `<span class="rank">${p.place}</span><span class="nm">${p.head.icon} ${teamName(p.head)}</span><span class="pts">${p.score}</span>`
+      : `<span class="rank">${ranking ? '' : i + 1}</span><span class="avatar" style="--c:${p.color}">${face(p)}</span><span class="nm">${esc(p.name)}</span><span class="tag">${tag}</span><span class="pts">${p.score}</span>`;
+    if (p.head) {
+      el.classList.add('team');
+      el.style.setProperty('--t', p.head.color);
+    }
     if (el.dataset.html !== html) {
       el.dataset.html = html;
       el.innerHTML = html;
     }
     el.style.transform = `translateY(${i * row}px)`;
-    el.classList.toggle('locked', p.locked);
-    el.classList.toggle('done', p.found || p.answered);
-    el.classList.toggle('off', !p.connected);
+    el.classList.toggle('locked', !!p.locked);
+    el.classList.toggle('done', !!(p.found || p.answered));
+    el.classList.toggle('off', !p.head && !p.connected);
+    el.classList.toggle('member', !!ranking && !p.head);
     if (prevScores.has(p.id) && prevScores.get(p.id) < p.score) {
       el.classList.remove('bump');
       void el.offsetWidth;
@@ -1107,6 +1168,9 @@ function renderBuzz() {
       $('buzzAvatar').style.setProperty('--c', p.color);
       $('buzzAvatar').innerHTML = face(p);
       $('buzzName').textContent = p.name;
+      const t = teamOf(p);
+      $('buzzTeam').textContent = t ? `${t.icon} ${teamName(t)}` : '';
+      $('buzzTeam').classList.toggle('hidden', !t);
       $('buzzHeard').textContent = '…';
     }
   } else ov.dataset.p = '';
@@ -1116,6 +1180,10 @@ function renderBuzz() {
 // ----- Fin
 function renderFinal() {
   const sorted = [...S.players].sort((a, b) => b.score - a.score);
+  const ranking = teamRanking();
+  $('finalTitle').textContent = !ranking ? 'Et le gagnant est…' : ranking.length > 1 && ranking[0].score === ranking[1].score ? 'Égalité entre les équipes !' : 'Et l’équipe gagnante est…';
+  $('final').classList.toggle('by-team', !!ranking);
+  if (ranking) return renderTeamFinal(ranking);
   $('podium').innerHTML = sorted
     .slice(0, 3)
     .map(
@@ -1132,6 +1200,27 @@ function renderFinal() {
     .map((p, i) => `<span>${i + 1 + shown}. ${faceInl(p)} ${esc(p.name)} — ${p.score} ${Math.abs(p.score) > 1 ? 'pts' : 'pt'}</span>`)
     .join('');
 }
+// Fin en équipes : le podium des équipes, et qui a rapporté quoi
+function renderTeamFinal(ranking) {
+  $('podium').innerHTML = ranking
+    .slice(0, 3)
+    .map((t, i) => {
+      const best = [...S.players].filter((p) => p.team === t.index).sort((a, b) => b.score - a.score)[0];
+      return `<div class="pod p${i + 1}">
+        <div class="avatar" style="--c:${t.color}">${face(best)}</div>
+        <div class="nm" style="color:${t.color}">${t.icon} ${teamName(t)}</div><div class="pts">${t.score} ${Math.abs(t.score) > 1 ? 'pts' : 'pt'}</div>
+        <div class="block">${i + 1}</div></div>`;
+    })
+    .join('');
+  renderAwards();
+  $('finalRest').innerHTML = ranking
+    .map((t) => {
+      const list = [...S.players].filter((p) => p.team === t.index).sort((a, b) => b.score - a.score);
+      return `<div class="fteam" style="--t:${t.color}"><b>${t.icon} ${teamName(t)} · ${t.score}</b><span>${list.map((p) => `${faceInl(p)} ${esc(p.name)} ${p.score}`).join(' &nbsp; ')}</span></div>`;
+    })
+    .join('');
+}
+
 // Trophées de la partie
 function renderAwards() {
   const best = (key, better) => S.players.filter((p) => p[key] != null && p[key] > 0).sort((a, b) => better(a[key], b[key]))[0];
@@ -1152,7 +1241,7 @@ function renderAwards() {
 for (const id of ['scores', 'interScores']) {
   $(id).addEventListener('click', (e) => {
     const pts = e.target.closest('.pts');
-    if (!pts) return;
+    if (!pts || pts.closest('.sc.team')) return; // le score d'équipe se calcule : on corrige les joueurs
     const pid = pts.closest('.sc').dataset.id;
     const p = player(pid);
     const v = prompt(`Score de ${p.name} :`, p.score);
@@ -1555,7 +1644,16 @@ function sounds3D(lands) {
 function final3D() {
   const sorted = [...S.players].sort((a, b) => b.score - a.score);
   if (!sorted.length) return;
-  const { lands } = s3.stairs(sorted.map((p) => ({ player: for3D(p), points: String(p.score), sub: '' })), { final: true, gesture: SCREEN.gesture === 'rude' });
+  const ranking = teamRanking();
+  // En équipes, l'escalier classe les équipes : chacune a la tête de son meilleur joueur et sa couleur
+  const steps = ranking
+    ? ranking.map((t) => {
+        const members = sorted.filter((p) => p.team === t.index);
+        const best = for3D(members[0]);
+        return { player: { ...best, id: `team-${t.index}-${best.id}`, name: teamName(t), color: t.color }, points: String(t.score), sub: members.map((p) => p.name).join(', ') };
+      })
+    : sorted.map((p) => ({ player: for3D(p), points: String(p.score), sub: '' }));
+  const { lands } = s3.stairs(steps, { final: true, gesture: SCREEN.gesture === 'rude' });
   sounds3D([lands[0], ...lands.slice(1)]);
   later3(lands[0] + 0.3, () => SFX.fanfare());
 }

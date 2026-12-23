@@ -444,7 +444,11 @@ function render() {
   $('meScore').textContent = m.score;
   $('meUnit').textContent = Math.abs(m.score) > 1 ? 'pts' : 'pt';
   const rank = 1 + S.players.filter((p) => p.score > m.score).length; // à égalité, même place
-  $('meRank').textContent = S.phase === 'lobby' ? '' : `· ${rank}${rank === 1 ? 'er' : 'e'}`;
+  const team = myTeam(m);
+  $('meRank').textContent = team ? `· ${team.icon} ${team.score}` : S.phase === 'lobby' ? '' : `· ${rank}${rank === 1 ? 'er' : 'e'}`;
+  // La roue vient de s'arrêter sur moi : le téléphone vibre
+  if (team && knownTeam === null) navigator.vibrate && navigator.vibrate([80, 60, 160]);
+  knownTeam = team ? team.index : null;
   document.body.style.setProperty('--c', m.color);
 
   const r = S.round;
@@ -497,14 +501,25 @@ function renderJoin() {
 }
 
 const MODE_TXT = { buzzer: '🔔 Buzzer', qcm: '🔢 QCM', ecrit: '⌨️ Écrit' };
+// ---------- Équipes
+let knownTeam = null;
+const myTeam = (m) => (S.teams && m && m.team != null ? S.teams.list[m.team] : null);
+const teamName = (t) => `Équipe ${t.name}`;
+function teamCard(m) {
+  if (!S.teams) return '';
+  const t = myTeam(m);
+  if (t) return `<div class="team-card" style="--t:${t.color}"><small>Tu es dans</small><b>${t.icon} ${teamName(t)}</b></div>`;
+  return `<p class="note">${S.teams.drawing ? '🎡 La roue tourne… regarde le grand écran !' : '🎡 Les équipes seront tirées au sort sur le grand écran.'}</p>`;
+}
 function renderLobby(m) {
   const ms = S.settings.manches;
   const needMic = ms.some((x) => x.mode === 'buzzer');
   if (needMic && canSpeak && !micState) return renderMicTest(m);
   setView(
-    'lobby' + JSON.stringify(ms.map((x) => [x.mode, x.rounds, x.source.label])) + micState + m.avatar + m.photo,
+    'lobby' + JSON.stringify(ms.map((x) => [x.mode, x.rounds, x.source.label])) + micState + m.avatar + m.photo + m.team + m.color + (S.teams ? `${S.teams.count}${S.teams.drawing}` : ''),
     `<button class="me-big photo-change" id="meBig" type="button"><span class="avatar" style="--c:${m.color}">${face(m)}</span><small>${m.photo ? '📸 Changer ma photo' : '📸 Prendre ma photo'}</small></button>
      <div class="big">Tu es dans la partie !</div>
+     ${teamCard(m)}
      <p class="sub">En attente du lancement sur l’écran…</p>
      <div class="prog">${ms
        .map((x, i) => `<span class="chip">${ms.length > 1 ? `${i + 1}. ` : ''}${MODE_TXT[x.mode]} · ${esc(x.source.label || x.source.value)}</span>`)
@@ -536,7 +551,9 @@ function renderCrew() {
   const box = $('crew');
   if (!box) return;
   const known = new Map([...box.children].map((el) => [el.dataset.id, el]));
-  for (const p of S.players.filter((x) => x.id !== myId && x.connected)) {
+  // Équipes tirées : on montre ses coéquipiers
+  const mine = me().team;
+  for (const p of S.players.filter((x) => x.id !== myId && x.connected && (mine == null || x.team === mine))) {
     let el = known.get(p.id);
     known.delete(p.id);
     if (!el) {
@@ -635,15 +652,19 @@ function renderBuzzer(m, r) {
   if (S.phase === 'answering' && r.buzzer === myId) return renderSpeak(m, r);
   if (S.phase === 'answering') {
     const b = playerById(r.buzzer);
+    const t = myTeam(b);
+    const mate = !!t && b.team === m.team;
     return setView(
       'other' + r.id + r.buzzer,
-      `<div class="me-big"><span class="avatar" style="--c:${b.color}">${face(b)}</span></div><div class="big">${esc(b.name)} a buzzé !</div><p class="sub">Chut… on écoute sa réponse 🤫</p>`
+      `<div class="me-big"><span class="avatar" style="--c:${b.color}">${face(b)}</span></div><div class="big">${esc(b.name)} a buzzé !</div>${
+        t ? `<p class="sub">${mate ? '🤞 C’est ton équipe !' : `${t.icon} ${teamName(t)}`}</p>` : ''
+      }<p class="sub">Chut… on écoute sa réponse 🤫</p>`
     );
   }
   const locked = m.locked;
   setView(
     'buzz' + r.id + locked + r.hintShown,
-    `${locked ? '<div class="big">Raté pour cette chanson 😬</div><p class="sub">Attends la suivante…</p>' : '<p class="sub">Appuie dès que tu as trouvé !</p>'}
+    `${locked ? `<div class="big">${myTeam(m) ? 'Raté pour ton équipe 😬' : 'Raté pour cette chanson 😬'}</div><p class="sub">Attends la suivante…</p>` : '<p class="sub">Appuie dès que tu as trouvé !</p>'}
      <button class="buzzer ${locked ? 'off' : ''} ${r.hintShown ? 'small' : ''}" id="buzzBtn" style="--c:${m.color}">BUZZ</button>
      ${hintList(r)}`,
     () => {
@@ -785,7 +806,7 @@ function renderSpeak(m, r) {
 // ----- QCM
 function renderQcm(m, r) {
   if (m.locked) {
-    return setView('qcmout' + r.id, `<div class="result-icon">❌</div><div class="big">Mauvaise réponse</div><p class="sub">Tu es éliminé pour cette chanson… croise les doigts !</p>`);
+    return setView('qcmout' + r.id, `<div class="result-icon">❌</div><div class="big">Mauvaise réponse</div><p class="sub">${myTeam(m) ? 'Ton équipe est éliminée' : 'Tu es éliminé'} pour cette chanson… croise les doigts !</p>`);
   }
   const mine = roundLocal.pick;
   const done = mine != null || m.answered;
@@ -877,6 +898,8 @@ const ordinal = (n) => (n === 1 ? '1er' : `${n}e`);
 const seconds = (t) => (t / 1000).toFixed(1).replace('.', ',');
 // « Tu es 2e, à 3 pts de Tom » (à égalité de points, même place pour tout le monde)
 function standing() {
+  const t = myTeam(me());
+  if (t) return teamStanding(t);
   const mine = me() && me().score;
   if (S.players.length < 2 || mine == null) return '';
   const ahead = S.players.filter((p) => p.score > mine).sort((a, b) => a.score - b.score);
@@ -888,6 +911,14 @@ function standing() {
   }
   const gap = ahead[0].score - mine;
   return `Tu es ${ordinal(ahead.length + 1)}${tied ? ' ex æquo' : ''}, à ${gap} pt${gap > 1 ? 's' : ''} de ${esc(ahead[0].name)}`;
+}
+function teamStanding(t) {
+  const others = S.teams.list.filter((x) => x.index !== t.index && x.members.length);
+  if (!others.length) return '';
+  const best = [...others].sort((a, b) => b.score - a.score)[0];
+  const gap = t.score - best.score;
+  if (gap === 0) return `${t.icon} Ton équipe est à égalité avec l’équipe ${best.name}`;
+  return gap > 0 ? `👑 Ton équipe est en tête, avec ${gap} pt${gap > 1 ? 's' : ''} d’avance` : `${t.icon} Ton équipe est à ${-gap} pt${gap < -1 ? 's' : ''} de l’équipe ${best.name}`;
 }
 function renderReveal(m, r) {
   stopListening();
@@ -915,6 +946,9 @@ function renderReveal(m, r) {
 }
 
 function renderFinal(m, rank) {
+  // En équipes, c'est la place de l'équipe qui compte
+  const team = myTeam(m);
+  if (team) rank = 1 + S.teams.list.filter((t) => t.members.length && t.score > team.score).length;
   const icon = rank === 1 ? '🏆' : rank === 2 ? '🥈' : rank === 3 ? '🥉' : '🎵';
   const stats = [
     ['🎯', 'bonnes réponses', m.good],
@@ -922,9 +956,10 @@ function renderFinal(m, rank) {
     ['⚡', 'record', m.fastest != null ? `${seconds(m.fastest)} s` : '—'],
   ];
   const fresh = setView(
-    'final' + m.score + rank,
+    'final' + m.score + rank + (team ? team.score : ''),
     `<div class="result-icon">${icon}</div>
      <div class="big">${rank === 1 ? 'Victoire !' : `${ordinal(rank)} place`}</div>
+     ${team ? `<div class="team-card" style="--t:${team.color}"><small>${teamName(team)}</small><b>${team.score} ${Math.abs(team.score) > 1 ? 'pts' : 'pt'}</b></div><p class="sub">Toi, tu as rapporté</p>` : ''}
      <div class="result-pts">${m.score} ${Math.abs(m.score) > 1 ? 'pts' : 'pt'}</div>
      <div class="stats">${stats.map(([i, l, v]) => `<div><b>${i} ${v}</b><small>${l}</small></div>`).join('')}</div>
      <p class="sub">Regarde le podium sur l’écran !</p>`
