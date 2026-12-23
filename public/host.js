@@ -1329,8 +1329,8 @@ function render3D() {
 // La réponse sur le disque, puis l'escalier de ceux qui ont trouvé, puis les détails jusqu'à la chanson suivante
 function reveal3D(v) {
   const res = v.results;
-  // Avec 25 s : 5 s de disque, 7 s de classement, puis la musique continue avec les détails
-  const total = S.settings.rules.autoNext ? S.settings.rules.revealTime : 25;
+  // Avec 20 s : 5 s de disque, 7 s de classement, puis 8 s de musique avec les détails
+  const total = S.settings.rules.autoNext ? S.settings.rules.revealTime : 20;
   const first = Math.min(5, Math.max(3, total * 0.25));
   const room = Math.min(7, total - first - 2);
   s3.answer({
